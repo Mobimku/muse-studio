@@ -16,6 +16,9 @@
       "migrations_dir": "../migrations"
     }
   ],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "studio-media" }],
+  // Routines are checked every minute.
+  "triggers": { "crons": ["* * * * *"] },
   // Cloudflare Access application protecting this Worker (not secrets).
   "vars": {
     "ACCESS_TEAM_DOMAIN": "lingering-rice-a5e3.cloudflareaccess.com",

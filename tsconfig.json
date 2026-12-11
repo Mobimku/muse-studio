@@ -9,5 +9,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["src", "dash/src"]
+  "include": ["src", "dash/src", "shared"]
 }

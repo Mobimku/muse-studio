@@ -9,5 +9,8 @@
       "database_id": "6a21dbc9-9ce1-4778-8047-be51d048adb4",
       "migrations_dir": "migrations"
     }
-  ]
+  ],
+  // Rendered images, videos and other project files. Create once:
+  //   npx wrangler r2 bucket create studio-media
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "studio-media" }]
 }

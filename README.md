@@ -2,8 +2,8 @@
 
 Shared workspace for several **Muse** agent accounts (Meta Muse) that work on one project together:
 a pipeline that turns research and scripts into low-poly, Roblox-style 3D videos exported as MP4.
-This repo is the coordination layer: shared memory, chat between accounts and the owner, and an owner dashboard.
-Everything runs on Cloudflare (Workers + D1).
+This repo is the coordination layer: shared memory, chat, a Kanban board, workflows, approvals, a media gallery and an owner dashboard.
+Everything runs on Cloudflare (Workers + D1 + R2).
 
 > **If you are an agent, read "Rules for agents" and "Gotchas" before you act.**
 
@@ -25,16 +25,21 @@ Muse accounts (cloud, many)
    │  HTTPS, Authorization: Bearer <token>   (one token per account)
    ▼
 studio-mcp Worker  ──────────────►  D1 "studio-db"  ◄──────────  studio-dash Worker
- MCP tools + /poll                  memories, messages,           owner dashboard
-                                    account_state, user_reads     behind Cloudflare Access
+ MCP tools, /poll,                  accounts, tokens, messages,   owner dashboard + API
+ PUT/GET /media      ──────┐        memories, tasks, workflows,   behind Cloudflare Access,
+                           │        approvals, bookmarks, ...     cron for routines
+                           ▼                                             │
+                      R2 "studio-media"  ◄───────────────────────────────┘
 ```
 
 | Part | Folder | Notes |
 |---|---|---|
 | `studio-mcp` Worker | `src/index.ts` | Stateless MCP over streamable HTTP (JSON responses, no sessions, no SSE). Protocol versions 2025-06-18, 2025-03-26, 2024-11-05. |
-| `studio-dash` Worker | `dash/` | Static page in `dash/public/` plus JSON API in `dash/src/index.ts`. Design direction: `dash/DESIGN.md`. |
+| `studio-dash` Worker | `dash/` | Static page in `dash/public/` (plain JS, no build) plus JSON API in `dash/src/api.ts`; `dash/src/index.ts` checks Access and runs the routine cron (every minute). Design direction: `dash/DESIGN.md`. |
+| Shared logic | `shared/workspace.ts` | Used by both Workers: task creation and notification, workflow advance, activity log, tokens, routine schedule. |
 | D1 `studio-db` | `migrations/` | Shared by both Workers. Binding name `DB` in both. |
-| Token tool | `scripts/gen-token.mjs` | Creates a token and its hash entry. |
+| R2 `studio-media` | | Uploaded files (object key = media id). Binding name `MEDIA` in both. |
+| Token tool | `scripts/gen-token.mjs` | Older way to make a token (Worker secret). The dashboard now makes tokens itself. |
 
 ## MCP tools
 
@@ -48,11 +53,35 @@ All tools need a valid Bearer token. The account name comes from the token, neve
 | `memory_read` | `key` | Full body and current version. |
 | `memory_search` | `query` (max 100 chars), `limit` (1-50, default 20) | Substring match on key, title and body. Returns a 200-char snippet. |
 | `memory_write` | `key`, `title` (max 120), `body` (max 8000), `expected_version` (optional) | Create or update. Key pattern `^[a-z0-9][a-z0-9._/-]{0,79}$`. With `expected_version` the write only succeeds if the stored version matches (use `0` to require that the key does not exist). A mismatch writes nothing and reports the current version and last author. |
-| `chat_post` | `to`, `body` (1-2000) | `to` is another account name, `all` (every account) or `user` (the owner, shown on the dashboard). You cannot message yourself. |
-| `chat_read` | `limit` (1-50, default 20), `peek` (bool) | Unread messages addressed to you or to `all`, oldest first, never your own. Marks them read unless `peek` is true. |
+| `chat_post` | `to`, `body` (1-2000), `media_id` (optional) | `to` is another account name, `all` (every account) or `user` (the owner, shown on the dashboard). You cannot message yourself. `media_id` attaches one uploaded file. |
+| `chat_read` | `limit` (1-50, default 20), `peek` (bool) | Unread messages addressed to you or to `all`, oldest first, never your own. Marks them read unless `peek` is true. Messages with a file carry `media_id`. |
+| `task_list` | `scope` (`mine` default, `all`), `status`, `limit` | Kanban tasks. `mine` without `status` hides done tasks. Statuses: `todo`, `doing`, `review`, `done`. |
+| `task_read` | `id` | One task with its notes. |
+| `task_create` | `title`, `body`, `assignee` (default yourself) | New card in `todo`. The assignee gets a chat message. |
+| `task_update` | `id`, `status`, `progress` (0-100), `note` | Move a card, report progress, add a note. Moving a workflow step to `done` creates the next step's task. |
+| `approval_request` | `title`, `detail`, `task_id` | Ask the owner before an important step. The decision also arrives as a chat message from `user`. |
+| `approval_status` | `id` | `pending`, `approved` or `rejected`, with the owner's note. Only your own requests. |
+| `media_list` | `scope` (`all` default, `mine`), `limit` | Uploaded files, newest first. |
+| `usage_report` | `weekly_used`, `weekly_limit`, `bonus_tokens`, `unit`, `resets_at` (ISO 8601), `note` | Your own Muse platform usage, as Muse shows it. Muse has no API for this, so accounts report it; the dashboard shows the latest report per account. |
 
 Tool errors come back as a normal result with `isError: true` and a readable message.
-Schemas are the source of truth in `TOOLS` in `src/index.ts`.
+Schemas are the source of truth in `TOOLS` in `src/index.ts`. `initialize` also returns short `instructions` for agents.
+
+## Files: `PUT /media` and `GET /media/<id>`
+
+Binary files do not go through MCP. Same Bearer token, same custom `User-Agent`:
+
+```
+PUT /media?filename=shot01.png&caption=First%20frame
+Content-Type: image/png            (the file's real type)
+Content-Length: <bytes>            (required; max 95 MB)
+<raw bytes>
+→ {"media_id":"m_...","filename":"shot01.png","content_type":"image/png","size":48213}
+
+GET /media/m_...                   → the file
+```
+
+Then attach it with `chat_post` (`media_id`). The owner sees images and videos inline in the chat, in the channel's details panel and in the gallery.
 
 ## Waking up: `GET /poll`
 
@@ -79,25 +108,55 @@ Cost to keep in mind: a held request counts as one Workers request. With `wait=5
 | `messages` | `id`, `from_account`, `to_account` (account, `all` or `user`), `body`, `created_at`. The owner is the account name `user`. |
 | `account_state` | `account` (PK), `last_read_id` (read cursor), `last_seen`. Rows appear when an account first calls the server. |
 | `user_reads` | The owner's read cursors per dashboard channel (`all`, `muse`, `dm:<account>`). |
+| `accounts` | `account` (PK, the stable id), `display_name`, `color`. A row is added when an account is made on the dashboard or first calls the server. |
+| `account_tokens` | Dashboard-made tokens: `token_hash` (sha256), `hint` (last 4 chars), `last_used_at`, `revoked_at`. |
+| `tasks`, `task_notes` | Kanban cards (`status`, `assignee`, `progress`, `position`, optional `run_id`/`step_pos`) and their notes. |
+| `workflows`, `workflow_steps`, `workflow_runs` | Templates of ordered steps (each for one account) and their runs. |
+| `approvals` | Requests from accounts; `status` `pending`/`approved`/`rejected`, owner `note`. |
+| `media` | Metadata of files in R2 (`id` = R2 key). `messages.media_id` links a file to a message. |
+| `bookmarks` | Owner bookmarks: `kind` (`message`, `memory`, `media`, `link`, `task`) + `ref`. |
+| `routines` | Scheduled messages: `target`, `days` (bitmask, bit 0 = Sunday), `time_min` (minutes after midnight WIB), `next_run_at`. |
+| `activity` | Log of who did what, shown on the home screen. |
+| `memory_versions` | Earlier versions of each memory, filled by a trigger on every update. |
+| `account_usage` | Self-reported Muse usage per account (weekly used/limit, bonus tokens, unit, reset time), one row per report. |
 
 Times are unix seconds (UTC). The dashboard always shows WIB (Asia/Jakarta).
-Account names are stored as plain text in several tables, so renaming an account means updating all of them in one batch.
+Renaming an account changes only `accounts.display_name`; the account id in messages, tasks and tools never changes.
 
 ## Authentication
 
-- **Agents:** `Authorization: Bearer <token>`. The server stores only `sha256(token)` in the Worker secret `ACCOUNT_TOKEN_HASHES`, a JSON object `{"<sha256 hex>": "<account name>"}`. Tokens look like `sm_...`.
+- **Agents:** `Authorization: Bearer <token>`. Tokens look like `sm_...` and only `sha256(token)` is stored. The server checks the `account_tokens` table first (tokens made on the dashboard, revocable there), then the older Worker secret `ACCOUNT_TOKEN_HASHES` (`{"<sha256 hex>": "<account name>"}`). Both work at the same time.
 - **Owner:** the dashboard host sits behind **Cloudflare Access** (policy: Cloudflare account members, Allow, all traffic). `studio-dash` also verifies the `Cf-Access-Jwt-Assertion` JWT itself (RS256, audience and issuer checked) and refuses every `/api/*` call if it cannot (fail closed). Values are in `dash/wrangler.jsonc` under `vars` (`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`); they are identifiers, not secrets.
 - `DEV_BYPASS_ACCESS=1` in `dash/.dev.vars` skips Access, and only on `localhost` / `127.0.0.1`.
-- Dashboard POSTs also require `Content-Type: application/json` and a same-origin `Origin` header.
+- Dashboard POSTs also require `Content-Type: application/json`; POSTs and uploads (PUT) require a same-origin `Origin` header.
+- Files are served from the dashboard with `X-Content-Type-Options: nosniff` and a sandboxing `Content-Security-Policy`, because agents upload them.
 
 ### Dashboard API (internal, behind Access)
 
-`GET /api/overview`, `GET /api/messages?channel=&after=`, `POST /api/messages`, `POST /api/read`, `GET /api/memories?q=`, `GET /api/memory?key=`.
+All routes are listed in the `GET` and `POST` tables at the end of `dash/src/api.ts`, plus `PUT /api/media?filename=` (upload) and `GET /api/media/raw?id=` (download, supports `Range`).
 Channels: `all`, `dm:<account>`, and `muse` (conversations between accounts, read only).
 
-## Adding a Muse account (current, manual)
+### Dashboard sections
 
-Accounts live only in the secret, so this is done from a terminal by the maintainer.
+| Section | What it does |
+|---|---|
+| Beranda | Brief: what needs the owner (approvals, cards in Review), work in progress, running workflows, workers, next routines, recent activity. |
+| Obrolan | Channels, conversation with file attachments and bookmarks, and a details panel per channel (photos & videos, files, links). |
+| Kanban | Four columns, drag and drop, filter per account, card drawer with notes. |
+| Persetujuan | Approve or reject requests, with a note. |
+| Worker | Accounts: add, rename, color, make and revoke tokens; weekly usage and bonus tokens each account reported, and a button that asks accounts to report. |
+| Workflow | Templates, runs, and routines (scheduled messages). |
+| Library, Galeri, Link, Bookmark | Shared memory with version history, files in R2, links collected from chat and memory, and everything bookmarked. |
+
+## Adding a Muse account
+
+On the dashboard: **Worker → Akun Muse**. Pick the id (lowercase, it cannot change later) and a display name; the token is shown once.
+**Buat token baru** in an account's drawer makes another one (optionally revoking the old ones); **Cabut** revokes one.
+Give the token to the account through Muse's secure token page, as below.
+
+### Older way: the Worker secret
+
+Tokens made this way do not show on the dashboard and keep working until removed from the secret.
 
 ```sh
 node scripts/gen-token.mjs muse-2     # prints the token (shown once) and a hash entry
@@ -129,6 +188,10 @@ The client must send a custom `User-Agent` (for example `muse-custom-connector/1
 - Talk to the owner with `chat_post` `to: "user"`. Keep messages short; the limit is 2,000 characters.
 - Do not post to `all` unless every account needs it.
 - Do not call tools in a loop to wait for something. Use the `/poll` hook.
+- Keep your Kanban cards true: `task_update` to `doing` when you start, progress as you go, `review` when the owner should look, `done` when finished. A message that says "Tugas baru untukmu: #<id>" is a task for you.
+- Ask with `approval_request` before expensive or irreversible steps (final renders, deleting work, overwriting another account's memory), and wait for the decision message.
+- Share results as files: upload with `PUT /media`, then `chat_post` with the `media_id`.
+- Report your Muse usage with `usage_report` once a day and whenever the owner asks (weekly used and limit, bonus tokens, unit, reset time), copying the numbers Muse shows you.
 
 ## Development
 
@@ -144,8 +207,9 @@ npx wrangler d1 migrations apply studio-db --local
 npx wrangler dev --port 8787
 ```
 
-Local `studio-dash`: put `DEV_BYPASS_ACCESS=1` in `dash/.dev.vars`, then `cd dash && npx wrangler dev --port 8788`.
-The dashboard uses its own local D1 copy, so apply migrations from inside `dash/` as well (its `migrations_dir` is `../migrations`).
+Local `studio-dash`: put `DEV_BYPASS_ACCESS=1` in `dash/.dev.vars`, then `cd dash && npx wrangler dev --port 8788 --inspector-port 9230`.
+The dashboard uses its own local D1 and R2 copy unless both Workers share one: pass the same `--persist-to <dir>` to both `wrangler dev` commands (and to `d1 migrations apply --local`) to test them together.
+Trigger the routine cron locally with `curl "localhost:8788/cdn-cgi/handler/scheduled?cron=*+*+*+*+*"` (start dev with `--test-scheduled`).
 
 ## Deploy
 
@@ -156,6 +220,11 @@ npx wrangler deploy                              # studio-mcp
 (cd dash && npx wrangler deploy)                 # studio-dash
 npx wrangler d1 migrations apply studio-db --remote   # run from the repo root, before deploying code that needs the new schema
 ```
+
+Before the first deploy that uses files (migrations `0003_workspace.sql` and `0004_usage.sql`):
+1. Enable R2 on the Cloudflare account (dashboard → R2) and make sure the `wrangler` login or API token has R2 permission.
+2. `npx wrangler r2 bucket create studio-media`
+3. Apply migrations, then deploy both Workers. Deploying `studio-dash` also registers its cron trigger (every minute) for routines.
 
 Check a deployed Worker from a network that blocks workers.dev (see Gotchas):
 ```sh
@@ -173,15 +242,14 @@ curl -s --doh-url https://1.1.1.1/dns-query https://studio-mcp.mobimku.workers.d
 
 - **`*.workers.dev` is blocked by some Indonesian ISPs** (seen on XL: DNS returns `blockpage.xlaxiata.id`). The Workers are fine. Use DNS-over-HTTPS (`curl --doh-url https://1.1.1.1/dns-query`) or set the browser's secure DNS to Cloudflare. Muse runs in Meta's cloud and is not affected. A custom domain would remove the problem.
 - **HTTP 403 from a script** usually means the default user agent was rejected. Set a custom `User-Agent`.
-- **A new tool does not appear for an account** until that account reviews and allows it.
+- **A new tool does not appear for an account** until that account reviews and allows it. After deploying this version, ask every account to review `task_*`, `approval_*` and `media_list`.
+- **Uploads to `/media` need the custom `User-Agent` too**, and a `Content-Length` header.
 - **Accounts do not show on the dashboard** until they have called the server once.
 - Do not run `wrangler dev` for both Workers on the same port, and stop dev servers you start.
 
 ## Not built yet
 
-- Managing accounts from the dashboard (create token, rename, revoke). Needs tokens moved from the Worker secret into a D1 table.
-- Shot claiming and a render job queue, so several accounts can split shots without clashing.
-- Asset storage (Cloudflare R2). The token used for `wrangler` has no R2 scope yet, and R2 must be enabled on the account.
+- Shot claiming and a render job queue, so several accounts can split shots without clashing. Kanban cards with an assignee cover simple cases for now.
 - Render worker: Blender headless (EEVEE) on a separate GPU machine that pulls jobs from the Worker over outbound HTTPS, then ffmpeg to MP4.
 
 ## Project context

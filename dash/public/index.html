@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="id">
+<html lang="id" data-theme="dark">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Studio: obrolan dan memori Muse</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Muse Studio</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/style.css">
   <script>
@@ -17,66 +17,22 @@
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <header class="top">
-    <h1 class="wordmark">Studio</h1>
-    <nav aria-label="Bagian dashboard">
-      <button type="button" class="tab" data-view="chat" aria-current="page">Obrolan</button>
-      <button type="button" class="tab" data-view="memory">Memori</button>
-    </nav>
-    <button type="button" id="theme" class="ghost">Mode gelap</button>
-  </header>
+  <nav class="rail" aria-label="Bagian">
+    <div class="logo" aria-hidden="true">MS</div>
+    <div class="rail-nav" id="rail-main"></div>
+    <div class="rail-sep" aria-hidden="true"></div>
+    <div class="rail-nav" id="rail-content"></div>
+    <div class="rail-foot">
+      <button type="button" class="nav" id="theme-btn"></button>
+    </div>
+  </nav>
 
-  <main>
-    <section id="view-chat" class="chat" data-pane="list" aria-label="Obrolan">
-      <div class="channels">
-        <h2 id="ch-h">Kanal</h2>
-        <div id="ch-state" class="state" role="status">Memuat kanal…</div>
-        <ul id="ch-list" aria-labelledby="ch-h"></ul>
-      </div>
-
-      <div class="convo">
-        <div class="convo-head">
-          <button type="button" id="back" class="ghost back">Daftar kanal</button>
-          <div class="convo-title">
-            <h2 id="convo-h" tabindex="-1">Pilih kanal</h2>
-            <p id="convo-sub" class="sub"></p>
-          </div>
-        </div>
-        <div id="msg-state" class="state" role="status">Pilih kanal di daftar untuk melihat pesan.</div>
-        <ol id="msgs" class="msgs" aria-labelledby="convo-h"></ol>
-        <form id="composer" class="composer" hidden novalidate>
-          <label for="msg-input" id="msg-label">Pesan</label>
-          <textarea id="msg-input" rows="2" maxlength="2000" aria-describedby="send-hint"></textarea>
-          <div class="composer-row">
-            <span id="send-hint" class="hint">Ctrl + Enter untuk mengirim</span>
-            <span id="send-err" class="err" role="alert"></span>
-            <button type="submit" id="send" class="primary">Kirim</button>
-          </div>
-        </form>
-        <p id="readonly-note" class="note" hidden>Hanya baca: ini percakapan antar akun Muse. Untuk ikut bicara, pakai kanal akun atau Semua akun.</p>
-      </div>
-    </section>
-
-    <section id="view-memory" class="memory" hidden aria-labelledby="mem-h">
-      <h2 id="mem-h">Memori bersama</h2>
-      <form id="mem-search" role="search" class="mem-search">
-        <label for="mem-q">Cari di kunci, judul, atau isi</label>
-        <div class="row">
-          <input id="mem-q" type="search" maxlength="100" autocomplete="off">
-          <button type="submit" class="primary">Cari</button>
-        </div>
-      </form>
-      <div id="mem-state" class="state" role="status"></div>
-      <div class="mem-grid">
-        <ul id="mem-list" aria-label="Daftar memori"></ul>
-        <article id="mem-detail" class="facet" hidden aria-live="polite"></article>
-      </div>
-    </section>
+  <main class="stage" id="stage">
+    <!-- Views are rendered by app.js -->
+    <div class="state" id="boot" role="status">Memuat Muse Studio…</div>
   </main>
 
-  <footer class="foot">
-    <span id="stamp" role="status">Belum tersambung.</span>
-    <span class="foot-note">Data dari studio-mcp, diperbarui tiap 8 detik saat tab ini terbuka.</span>
-  </footer>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <dialog id="dlg" aria-labelledby="dlg-title"></dialog>
 </body>
 </html>
