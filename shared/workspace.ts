@@ -204,3 +204,29 @@ export function extractUrls(text: string): string[] {
   const found = text.match(URL_RE) ?? [];
   return found.map((u) => u.replace(/[.,;:!?]+$/, ""));
 }
+
+/** Unique URLs found in messages and memories, with where each was first seen. */
+export interface LinkSrc {
+  text: string;
+  source: string;
+  by: string;
+  at: number;
+}
+
+export function linksFrom(src: LinkSrc[]) {
+  const seen = new Map<string, { url: string; host: string; source: string; by: string; at: number; count: number }>();
+  for (const item of src) {
+    for (const u of extractUrls(item.text)) {
+      let host = "";
+      try {
+        host = new URL(u).hostname.replace(/^www\./, "");
+      } catch {
+        continue;
+      }
+      const cur = seen.get(u);
+      if (cur) cur.count++;
+      else seen.set(u, { url: u, host, source: item.source, by: item.by, at: item.at, count: 1 });
+    }
+  }
+  return [...seen.values()];
+}

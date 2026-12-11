@@ -11,7 +11,7 @@ import {
   accountKnown,
   advanceWorkflow,
   createTask,
-  extractUrls,
+  linksFrom,
   isTaskStatus,
   logActivity,
   newMediaId,
@@ -112,7 +112,7 @@ async function requireAccount(env: Env, account: string): Promise<void> {
   if (!(await accountKnown(env.DB, account))) throw new HttpError(404, `Akun '${account}' tidak dikenal`);
 }
 
-// ---------- overview, brief, activity ----------
+// Overview, brief, activity
 
 async function unreadMap(env: Env): Promise<Record<string, number>> {
   const dm = await env.DB.prepare(
@@ -137,11 +137,13 @@ async function accountsWithState(env: Env) {
   const rows = await env.DB.prepare(
     `SELECT a.account, a.display_name, a.color, a.created_at, COALESCE(s.last_seen, 0) AS last_seen,
        (SELECT COUNT(*) FROM tasks t WHERE t.assignee = a.account AND t.status != 'done') AS open_tasks,
+       (SELECT COUNT(*) FROM media md WHERE md.uploaded_by = a.account) AS media_count,
        (SELECT t.id || ' ' || t.title FROM tasks t WHERE t.assignee = a.account AND t.status = 'doing'
           ORDER BY t.updated_at DESC LIMIT 1) AS current_task,
        (SELECT m.body FROM messages m WHERE m.from_account = a.account ORDER BY m.id DESC LIMIT 1) AS last_message,
-       u.weekly_used, u.weekly_limit, u.bonus_tokens, u.unit AS usage_unit, u.resets_at, u.note AS usage_note,
-       u.reported_at AS usage_at
+       u.weekly_percent, u.weekly_used, u.weekly_limit, u.weekly_label, u.plan, u.bonus_label, u.bonus_tokens,
+       u.unit AS usage_unit, u.reset_label, u.resets_at, u.quota_status, u.image_ready, u.video_ready,
+       u.note AS usage_note, u.reported_at AS usage_at
      FROM accounts a LEFT JOIN account_state s ON s.account = a.account
      LEFT JOIN account_usage u ON u.id = (SELECT MAX(id) FROM account_usage WHERE account = a.account)
      ORDER BY a.display_name COLLATE NOCASE`,
@@ -203,7 +205,7 @@ async function brief(env: Env) {
   };
 }
 
-// ---------- messages ----------
+// Messages
 
 async function listMessages(env: Env, url: URL) {
   const channel = url.searchParams.get("channel") ?? "";
@@ -281,32 +283,7 @@ async function channelDetails(env: Env, url: URL) {
   };
 }
 
-// ---------- links ----------
-
-interface LinkSrc {
-  text: string;
-  source: string;
-  by: string;
-  at: number;
-}
-
-function linksFrom(src: LinkSrc[]) {
-  const seen = new Map<string, { url: string; host: string; source: string; by: string; at: number; count: number }>();
-  for (const item of src) {
-    for (const u of extractUrls(item.text)) {
-      let host = "";
-      try {
-        host = new URL(u).hostname.replace(/^www\./, "");
-      } catch {
-        continue;
-      }
-      const cur = seen.get(u);
-      if (cur) cur.count++;
-      else seen.set(u, { url: u, host, source: item.source, by: item.by, at: item.at, count: 1 });
-    }
-  }
-  return [...seen.values()];
-}
+// Links
 
 async function listLinks(env: Env) {
   const [msgs, mems, marks] = await Promise.all([
@@ -328,7 +305,7 @@ async function listLinks(env: Env) {
   return { links: links.map((l) => ({ ...l, bookmarked: marked.has(l.url) })) };
 }
 
-// ---------- accounts and tokens ----------
+// Accounts and tokens
 
 async function listAccounts(env: Env) {
   const [accounts, tokens] = await Promise.all([
@@ -343,7 +320,8 @@ async function listAccounts(env: Env) {
 async function usageHistory(env: Env, url: URL) {
   const account = url.searchParams.get("account") ?? "";
   const rows = await env.DB.prepare(
-    `SELECT weekly_used, weekly_limit, bonus_tokens, unit, resets_at, note, reported_at
+    `SELECT weekly_percent, weekly_used, weekly_limit, weekly_label, plan, bonus_label, bonus_tokens, unit,
+       reset_label, resets_at, quota_status, image_ready, video_ready, note, reported_at
      FROM account_usage WHERE account = ? ORDER BY id DESC LIMIT 30`,
   )
     .bind(account)
@@ -358,7 +336,7 @@ async function askUsage(env: Env, b: Body) {
     env.DB,
     ME,
     target,
-    "Tolong laporkan usage Muse-mu sekarang dengan tool usage_report: weekly usage (terpakai dan batas), sisa bonus token, satuannya, dan kapan weekly usage reset.",
+    "Tolong laporkan usage Muse-mu sekarang dengan tool usage_report: salin dari halaman Usage persen weekly usage, nama paket, baris bonus token, dan teks reset apa adanya. Sebutkan juga apakah kamu bisa generate gambar dan video sekarang (image_ready, video_ready), dan kalau tidak bisa, tulis alasannya di note.",
   );
   return { ok: true };
 }
@@ -389,6 +367,23 @@ async function createAccount(env: Env, b: Body) {
   const token = await issueToken(env, account);
   await logActivity(env.DB, ME, "account.create", `menambah akun ${display}`, `account:${account}`);
   return { account, token };
+}
+
+// Removes the account from the workspace and revokes its dashboard tokens. Messages,
+// tasks, memories and files stay. An account still listed in the ACCOUNT_TOKEN_HASHES
+// secret can sign in again and comes back; remove it there too.
+async function removeAccount(env: Env, b: Body) {
+  const account = s(b, "account", 40);
+  await requireAccount(env, account);
+  const row = await env.DB.prepare("SELECT display_name FROM accounts WHERE account = ?").bind(account).first<{ display_name: string }>();
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE account_tokens SET revoked_at = ? WHERE account = ? AND revoked_at IS NULL").bind(t, account),
+    env.DB.prepare("DELETE FROM accounts WHERE account = ?").bind(account),
+    env.DB.prepare("DELETE FROM account_state WHERE account = ?").bind(account),
+  ]);
+  await logActivity(env.DB, ME, "account.remove", `menghapus akun ${row?.display_name ?? account}`, `account:${account}`);
+  return { ok: true };
 }
 
 async function updateAccount(env: Env, b: Body) {
@@ -440,7 +435,7 @@ async function revokeToken(env: Env, b: Body) {
   return { ok: true };
 }
 
-// ---------- tasks ----------
+// Tasks
 
 async function listTasks(env: Env) {
   const rows = await env.DB.prepare(
@@ -574,7 +569,7 @@ async function deleteTask(env: Env, b: Body) {
   return { ok: true };
 }
 
-// ---------- workflows ----------
+// Workflows
 
 async function listWorkflows(env: Env) {
   const [flows, steps, runs] = await Promise.all([
@@ -689,7 +684,7 @@ async function stopRun(env: Env, b: Body) {
   return { ok: true };
 }
 
-// ---------- approvals ----------
+// Approvals
 
 async function listApprovals(env: Env, url: URL) {
   const status = url.searchParams.get("status") ?? "pending";
@@ -726,7 +721,7 @@ async function decideApproval(env: Env, b: Body) {
   return { ok: true };
 }
 
-// ---------- memories ----------
+// Memories
 
 async function listMemories(env: Env, url: URL) {
   const q = (url.searchParams.get("q") ?? "").slice(0, 100);
@@ -811,7 +806,7 @@ async function saveMemory(env: Env, b: Body) {
   return { key };
 }
 
-// ---------- media ----------
+// Media
 
 async function listMedia(env: Env, url: URL) {
   const kind = url.searchParams.get("kind") ?? "all";
@@ -915,7 +910,7 @@ async function deleteMedia(env: Env, b: Body) {
   return { ok: true };
 }
 
-// ---------- bookmarks ----------
+// Bookmarks
 
 const BOOKMARK_KINDS = new Set(["message", "memory", "media", "link", "task"]);
 
@@ -953,7 +948,7 @@ async function noteBookmark(env: Env, b: Body) {
   return { ok: true };
 }
 
-// ---------- routines ----------
+// Routines
 
 async function listRoutines(env: Env) {
   const rows = await env.DB.prepare("SELECT * FROM routines ORDER BY name COLLATE NOCASE").all();
@@ -1028,7 +1023,7 @@ export async function runDueRoutines(env: Env): Promise<void> {
   }
 }
 
-// ---------- activity ----------
+// Activity
 
 async function listActivity(env: Env, url: URL) {
   const before = Number(url.searchParams.get("before") ?? "0");
@@ -1040,7 +1035,7 @@ async function listActivity(env: Env, url: URL) {
   return { activity: rows.results };
 }
 
-// ---------- router ----------
+// Router
 
 type Handler = (ctx: { req: Request; env: Env; url: URL; body: Body }) => Promise<unknown>;
 
@@ -1080,6 +1075,7 @@ const POST: Record<string, Handler> = {
   },
   "/api/accounts": ({ env, body }) => createAccount(env, body),
   "/api/accounts/update": ({ env, body }) => updateAccount(env, body),
+  "/api/accounts/remove": ({ env, body }) => removeAccount(env, body),
   "/api/accounts/token": ({ env, body }) => newAccountToken(env, body),
   "/api/accounts/revoke": ({ env, body }) => revokeToken(env, body),
   "/api/usage/ask": ({ env, body }) => askUsage(env, body),
