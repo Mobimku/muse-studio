@@ -1,0 +1,24 @@
+{
+  "name": "studio-dash",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    "directory": "public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "studio-db",
+      "database_id": "6a21dbc9-9ce1-4778-8047-be51d048adb4",
+      "migrations_dir": "../migrations"
+    }
+  ],
+  // Cloudflare Access application protecting this Worker (not secrets).
+  "vars": {
+    "ACCESS_TEAM_DOMAIN": "lingering-rice-a5e3.cloudflareaccess.com",
+    "ACCESS_AUD": "432ea148c80601e5615f579ffc25156f4231c353632ed4a58e8287329b850338"
+  }
+}
