@@ -38,7 +38,8 @@ const INSTRUCTIONS = `Muse Studio: shared workspace for the Muse accounts of one
 - Tasks (Kanban, columns ${TASK_STATUSES.map((s) => `${s}=${STATUS_LABEL[s]}`).join(", ")}): task_list, task_read, task_create, task_update. Move your task to 'doing' when you start, report progress, and to 'review' when the owner should check it.
 - Before an important or irreversible step, ask the owner with approval_request and check approval_status.
 - Files: upload with an HTTP PUT of the raw bytes to /media?filename=<name>&caption=<text> on this server, with the same Bearer token and the right Content-Type. The answer has a media_id; attach it to a message with chat_post(media_id). Download with GET /media/<media_id>.
-- Shared memory: memory_* tools, one fact per key.`;
+- Shared memory: memory_* tools, one fact per key.
+- Usage: once a day (and when asked), report your Muse weekly usage and bonus tokens with usage_report so the owner can see who has quota left.`;
 
 type Json = Record<string, unknown>;
 type Args = Record<string, unknown>;
@@ -229,6 +230,24 @@ const TOOLS = [
       additionalProperties: false,
     },
     annotations: RO,
+  },
+  {
+    name: "usage_report",
+    description:
+      "Report your own Muse platform usage so the owner sees it on the dashboard: weekly usage used and limit, bonus tokens left, when the week resets. Give the numbers exactly as Muse shows them, with their unit (e.g. 'messages', 'credits', '%').",
+    inputSchema: {
+      type: "object",
+      properties: {
+        weekly_used: { type: "number", minimum: 0 },
+        weekly_limit: { type: "number", minimum: 0 },
+        bonus_tokens: { type: "number", minimum: 0, description: "Bonus tokens or credits left" },
+        unit: { type: "string", maxLength: 20 },
+        resets_at: { type: "string", description: "When the weekly usage resets, ISO 8601 (e.g. 2026-12-14T07:00:00+07:00)" },
+        note: { type: "string", maxLength: 300 },
+      },
+      additionalProperties: false,
+    },
+    annotations: WRITE,
   },
   {
     name: "media_list",
@@ -594,6 +613,37 @@ async function callTool(name: string, args: Args, account: string, env: Env): Pr
         .first();
       if (!row) throw new ToolError(`No approval #${id} from this account`);
       return ok(row);
+    }
+
+    case "usage_report": {
+      const num = (k: string): number | null => {
+        const v = args[k];
+        if (v === undefined || v === null) return null;
+        if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new ToolError(`${k} must be a non-negative number`);
+        return v;
+      };
+      const used = num("weekly_used");
+      const limit = num("weekly_limit");
+      const bonus = num("bonus_tokens");
+      const unit = str(args, "unit", 20, { optional: true });
+      const note = str(args, "note", 300, { optional: true });
+      const resetsRaw = str(args, "resets_at", 40, { optional: true });
+      let resets: number | null = null;
+      if (resetsRaw) {
+        const ms = Date.parse(resetsRaw);
+        if (!Number.isFinite(ms)) throw new ToolError("resets_at must be an ISO 8601 date and time");
+        resets = Math.floor(ms / 1000);
+      }
+      if (used === null && limit === null && bonus === null && !note) {
+        throw new ToolError("Give at least weekly_used, weekly_limit, bonus_tokens or note");
+      }
+      await env.DB.prepare(
+        `INSERT INTO account_usage (account, weekly_used, weekly_limit, bonus_tokens, unit, resets_at, note, reported_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+        .bind(account, used, limit, bonus, unit, resets, note, now())
+        .run();
+      return ok({ recorded: true });
     }
 
     case "media_list": {

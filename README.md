@@ -62,6 +62,7 @@ All tools need a valid Bearer token. The account name comes from the token, neve
 | `approval_request` | `title`, `detail`, `task_id` | Ask the owner before an important step. The decision also arrives as a chat message from `user`. |
 | `approval_status` | `id` | `pending`, `approved` or `rejected`, with the owner's note. Only your own requests. |
 | `media_list` | `scope` (`all` default, `mine`), `limit` | Uploaded files, newest first. |
+| `usage_report` | `weekly_used`, `weekly_limit`, `bonus_tokens`, `unit`, `resets_at` (ISO 8601), `note` | Your own Muse platform usage, as Muse shows it. Muse has no API for this, so accounts report it; the dashboard shows the latest report per account. |
 
 Tool errors come back as a normal result with `isError: true` and a readable message.
 Schemas are the source of truth in `TOOLS` in `src/index.ts`. `initialize` also returns short `instructions` for agents.
@@ -117,6 +118,7 @@ Cost to keep in mind: a held request counts as one Workers request. With `wait=5
 | `routines` | Scheduled messages: `target`, `days` (bitmask, bit 0 = Sunday), `time_min` (minutes after midnight WIB), `next_run_at`. |
 | `activity` | Log of who did what, shown on the home screen. |
 | `memory_versions` | Earlier versions of each memory, filled by a trigger on every update. |
+| `account_usage` | Self-reported Muse usage per account (weekly used/limit, bonus tokens, unit, reset time), one row per report. |
 
 Times are unix seconds (UTC). The dashboard always shows WIB (Asia/Jakarta).
 Renaming an account changes only `accounts.display_name`; the account id in messages, tasks and tools never changes.
@@ -142,7 +144,7 @@ Channels: `all`, `dm:<account>`, and `muse` (conversations between accounts, rea
 | Obrolan | Channels, conversation with file attachments and bookmarks, and a details panel per channel (photos & videos, files, links). |
 | Kanban | Four columns, drag and drop, filter per account, card drawer with notes. |
 | Persetujuan | Approve or reject requests, with a note. |
-| Worker | Accounts: add, rename, color, make and revoke tokens. |
+| Worker | Accounts: add, rename, color, make and revoke tokens; weekly usage and bonus tokens each account reported, and a button that asks accounts to report. |
 | Workflow | Templates, runs, and routines (scheduled messages). |
 | Library, Galeri, Link, Bookmark | Shared memory with version history, files in R2, links collected from chat and memory, and everything bookmarked. |
 
@@ -189,6 +191,7 @@ The client must send a custom `User-Agent` (for example `muse-custom-connector/1
 - Keep your Kanban cards true: `task_update` to `doing` when you start, progress as you go, `review` when the owner should look, `done` when finished. A message that says "Tugas baru untukmu: #<id>" is a task for you.
 - Ask with `approval_request` before expensive or irreversible steps (final renders, deleting work, overwriting another account's memory), and wait for the decision message.
 - Share results as files: upload with `PUT /media`, then `chat_post` with the `media_id`.
+- Report your Muse usage with `usage_report` once a day and whenever the owner asks (weekly used and limit, bonus tokens, unit, reset time), copying the numbers Muse shows you.
 
 ## Development
 
@@ -218,7 +221,7 @@ npx wrangler deploy                              # studio-mcp
 npx wrangler d1 migrations apply studio-db --remote   # run from the repo root, before deploying code that needs the new schema
 ```
 
-Before the first deploy that uses files (migration `0003_workspace.sql` and later):
+Before the first deploy that uses files (migrations `0003_workspace.sql` and `0004_usage.sql`):
 1. Enable R2 on the Cloudflare account (dashboard → R2) and make sure the `wrangler` login or API token has R2 permission.
 2. `npx wrangler r2 bucket create studio-media`
 3. Apply migrations, then deploy both Workers. Deploying `studio-dash` also registers its cron trigger (every minute) for routines.

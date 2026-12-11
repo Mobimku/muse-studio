@@ -275,6 +275,44 @@ function linkify(text) {
   return out;
 }
 
+// ---------- usage ----------
+
+const num = (v) => (v === null || v === undefined ? "—" : Number(v).toLocaleString("id", { maximumFractionDigits: 1 }));
+
+/** Latest self-reported Muse usage for an account row (or a history row). */
+function usageBlock(u, compact) {
+  const at = u.usage_at ?? u.reported_at;
+  if (!at) return h("p.muted", { style: "font-size:12.5px" }, "Belum ada laporan usage.");
+  const unit = u.usage_unit ?? u.unit ?? "";
+  const pct = u.weekly_limit > 0 && u.weekly_used !== null ? Math.min(100, Math.round((100 * u.weekly_used) / u.weekly_limit)) : null;
+  const left = pct === null ? null : u.weekly_limit - u.weekly_used;
+  const color = pct === null ? "var(--accent)" : pct >= 90 ? "var(--red)" : pct >= 70 ? "var(--amber)" : "var(--green)";
+  const stale = Date.now() / 1000 - at > 2 * 86400;
+  const note = u.usage_note ?? u.note;
+  return h(
+    "div.stack",
+    { style: "gap:6px" },
+    h("div.kv", h("span", "Weekly usage"), h("b", num(u.weekly_used) + " / " + num(u.weekly_limit) + (unit ? " " + unit : "") + (pct !== null ? " (" + pct + "%)" : ""))),
+    pct !== null
+      ? h("div.progress", { role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Weekly usage terpakai" }, h("span", { style: "width:" + pct + "%;background:" + color }))
+      : null,
+    left !== null && !compact ? h("div.kv", h("span", "Sisa minggu ini"), h("b", num(left) + (unit ? " " + unit : ""))) : null,
+    h("div.kv", h("span", "Bonus token"), h("b", num(u.bonus_tokens) + (unit && u.bonus_tokens !== null ? " " + unit : ""))),
+    u.resets_at ? h("div.kv", h("span", "Reset"), h("b", fmtShort.format(new Date(u.resets_at * 1000)) + " WIB")) : null,
+    note && !compact ? h("p", { style: "font-size:12.5px" }, note) : null,
+    h("p", { style: "font-size:12px;color:" + (stale ? "var(--amber)" : "var(--muted)") }, "Dilaporkan " + ago(at) + (stale ? " · mungkin sudah tidak akurat" : "")),
+  );
+}
+
+async function askUsage(account) {
+  try {
+    await api("/api/usage/ask", { json: { account: account || "all" } });
+    toast(account ? "Permintaan laporan dikirim ke " + displayName(account) : "Permintaan laporan dikirim ke semua akun");
+  } catch (e) {
+    toast("Gagal mengirim. " + reason(e));
+  }
+}
+
 // ---------- shared state ----------
 
 const store = {
@@ -1356,7 +1394,8 @@ function workersView() {
     { "aria-labelledby": "wk-h" },
     h(
       "header.view-head",
-      h("div.grow", h("h1", { id: "wk-h" }, "Worker"), h("p.sub", "Akun Muse yang tersambung ke studio-mcp. Buka kartu untuk ganti nama, warna, dan token.")),
+      h("div.grow", h("h1", { id: "wk-h" }, "Worker"), h("p.sub", "Akun Muse, usage mingguan dan bonus token yang mereka laporkan. Buka kartu untuk ganti nama, warna, dan token.")),
+      btn("Minta laporan usage", () => askUsage(""), { icon: "activity" }),
       btn("Akun Muse", newAccount, { cls: "primary", icon: "plus" }),
     ),
     h("div.view-body", grid),
@@ -1390,6 +1429,7 @@ function workersView() {
           h("div.kv", h("span", "Mengerjakan"), h("b.clip", { style: "max-width:60%" }, a.current_task ? "#" + a.current_task : "—")),
           h("div.kv", h("span", "Tugas terbuka"), h("b", String(a.open_tasks))),
           h("div.kv", h("span", "Token dashboard aktif"), h("b", String(active))),
+          h("div", { style: "border-top:1px solid var(--line);padding-top:10px" }, usageBlock(a, true)),
         );
       }),
     );
@@ -1456,6 +1496,29 @@ function workersView() {
     const err = h("p.err", { role: "alert" });
     const result = h("div");
     const revokeOld = h("input", { type: "checkbox" });
+    const usageHist = h("div");
+    api("/api/usage?account=" + encodeURIComponent(account))
+      .then((d) => {
+        const rows = d.usage.slice(1);
+        if (!rows.length) return;
+        usageHist.replaceChildren(
+          h(
+            "details",
+            h("summary.muted", { style: "font-size:12.5px" }, "Laporan sebelumnya (" + rows.length + ")"),
+            h(
+              "ul.activity",
+              rows.map((u) =>
+                h(
+                  "li",
+                  timeEl(u.reported_at, shortTime(u.reported_at)),
+                  h("span.grow", num(u.weekly_used) + " / " + num(u.weekly_limit) + " " + (u.unit || "") + " · bonus " + num(u.bonus_tokens)),
+                ),
+              ),
+            ),
+          ),
+        );
+      })
+      .catch(() => {});
     const save = btn("Simpan nama dan warna", null, { cls: "primary", type: "submit" });
     const tokenList = tokens.length
       ? h(
@@ -1502,6 +1565,9 @@ function workersView() {
       body: [
         h("p.muted.mono", "@" + account + " · " + (online(a) ? "online" : "aktif " + ago(a.last_seen))),
         h("div.row.wrap", btn("Obrolan", () => go("#/chat/dm:" + account), { cls: "sm", icon: "chat" }), btn("Kanban", () => go("#/kanban/" + account), { cls: "sm", icon: "kanban" }), btn("Tugas baru", () => openTask(null, load, { assignee: account }), { cls: "sm", icon: "plus" })),
+        h("h3.section-title", "Usage Muse", h("button.link-btn", { type: "button", onclick: () => askUsage(account) }, "Minta laporan")),
+        usageBlock(a, false),
+        usageHist,
         h("h3.section-title", "Profil"),
         field("Nama tampilan", display, "Id akun @" + account + " tetap, jadi riwayat obrolan dan tugas tidak berubah."),
         field("Warna avatar", color),

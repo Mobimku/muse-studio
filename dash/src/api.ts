@@ -136,8 +136,11 @@ async function accountsWithState(env: Env) {
        (SELECT COUNT(*) FROM tasks t WHERE t.assignee = a.account AND t.status != 'done') AS open_tasks,
        (SELECT t.id || ' ' || t.title FROM tasks t WHERE t.assignee = a.account AND t.status = 'doing'
           ORDER BY t.updated_at DESC LIMIT 1) AS current_task,
-       (SELECT m.body FROM messages m WHERE m.from_account = a.account ORDER BY m.id DESC LIMIT 1) AS last_message
+       (SELECT m.body FROM messages m WHERE m.from_account = a.account ORDER BY m.id DESC LIMIT 1) AS last_message,
+       u.weekly_used, u.weekly_limit, u.bonus_tokens, u.unit AS usage_unit, u.resets_at, u.note AS usage_note,
+       u.reported_at AS usage_at
      FROM accounts a LEFT JOIN account_state s ON s.account = a.account
+     LEFT JOIN account_usage u ON u.id = (SELECT MAX(id) FROM account_usage WHERE account = a.account)
      ORDER BY a.display_name COLLATE NOCASE`,
   ).all();
   return rows.results;
@@ -332,6 +335,29 @@ async function listAccounts(env: Env) {
     ).all(),
   ]);
   return { accounts, tokens: tokens.results };
+}
+
+async function usageHistory(env: Env, url: URL) {
+  const account = url.searchParams.get("account") ?? "";
+  const rows = await env.DB.prepare(
+    `SELECT weekly_used, weekly_limit, bonus_tokens, unit, resets_at, note, reported_at
+     FROM account_usage WHERE account = ? ORDER BY id DESC LIMIT 30`,
+  )
+    .bind(account)
+    .all();
+  return { usage: rows.results };
+}
+
+async function askUsage(env: Env, b: Body) {
+  const target = s(b, "account", 40, { optional: true }) || "all";
+  if (target !== "all") await requireAccount(env, target);
+  await postMessage(
+    env.DB,
+    ME,
+    target,
+    "Tolong laporkan usage Muse-mu sekarang dengan tool usage_report: weekly usage (terpakai dan batas), sisa bonus token, satuannya, dan kapan weekly usage reset.",
+  );
+  return { ok: true };
 }
 
 async function issueToken(env: Env, account: string): Promise<string> {
@@ -1014,6 +1040,7 @@ const GET: Record<string, Handler> = {
   "/api/messages": ({ env, url }) => listMessages(env, url),
   "/api/channel": ({ env, url }) => channelDetails(env, url),
   "/api/accounts": ({ env }) => listAccounts(env),
+  "/api/usage": ({ env, url }) => usageHistory(env, url),
   "/api/tasks": ({ env }) => listTasks(env),
   "/api/task": ({ env, url }) => readTask(env, url),
   "/api/workflows": ({ env }) => listWorkflows(env),
@@ -1045,6 +1072,7 @@ const POST: Record<string, Handler> = {
   "/api/accounts/update": ({ env, body }) => updateAccount(env, body),
   "/api/accounts/token": ({ env, body }) => newAccountToken(env, body),
   "/api/accounts/revoke": ({ env, body }) => revokeToken(env, body),
+  "/api/usage/ask": ({ env, body }) => askUsage(env, body),
   "/api/tasks": ({ env, body }) => newTask(env, body),
   "/api/tasks/update": ({ env, body }) => updateTask(env, body),
   "/api/tasks/delete": ({ env, body }) => deleteTask(env, body),
