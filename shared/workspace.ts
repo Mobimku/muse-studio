@@ -6,6 +6,21 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const ACCOUNT_RE = /^[a-z0-9][a-z0-9._-]{0,39}$/;
 export const RESERVED_NAMES = new Set(["all", "user", "muse", "owner", "system"]);
 export const MEDIA_MAX_BYTES = 95 * 1024 * 1024; // under the Workers request body limit
+// Stay inside the R2 free tier (10 GB-month of storage): uploads stop at 9 GB in total.
+export const MEDIA_TOTAL_MAX_BYTES = 9 * 1024 * 1024 * 1024;
+
+export async function mediaUsedBytes(db: D1Database): Promise<number> {
+  const row = await db.prepare("SELECT COALESCE(SUM(size), 0) AS used FROM media").first<{ used: number }>();
+  return row?.used ?? 0;
+}
+
+/** Message for an upload that would pass the storage cap, or null when it fits. */
+export async function mediaCapError(db: D1Database, size: number): Promise<string | null> {
+  const used = await mediaUsedBytes(db);
+  if (used + size <= MEDIA_TOTAL_MAX_BYTES) return null;
+  const gb = (n: number) => (n / 1073741824).toFixed(2);
+  return `Storage limit reached: ${gb(used)} GB of ${gb(MEDIA_TOTAL_MAX_BYTES)} GB used (kept inside the R2 free tier). Ask the owner to delete old files in the gallery.`;
+}
 
 export const now = () => Math.floor(Date.now() / 1000);
 

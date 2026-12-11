@@ -6,6 +6,7 @@
 import {
   MEDIA_MAX_BYTES,
   STATUS_LABEL,
+  mediaCapError,
   TASK_STATUSES,
   accountKnown,
   advanceWorkflow,
@@ -690,6 +691,8 @@ async function handleMedia(req: Request, env: Env, url: URL, account: string): P
       return Response.json({ error: `File must be 1 byte to ${MEDIA_MAX_BYTES} bytes` }, { status: 413 });
     }
     if (!req.body) return Response.json({ error: "Empty body" }, { status: 400 });
+    const capError = await mediaCapError(env.DB, size);
+    if (capError) return Response.json({ error: capError }, { status: 507 });
     const type = (req.headers.get("Content-Type") ?? "application/octet-stream").split(";")[0].trim().slice(0, 100);
     const mid = newMediaId();
     await env.MEDIA.put(mid, req.body, { httpMetadata: { contentType: type } });
