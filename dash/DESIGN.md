@@ -1,22 +1,32 @@
 # Studio dashboard: design direction
 
-Design Read: internal work dashboard for one project owner who watches and chats with
-Muse accounts, in a warm low-poly studio language. Dial: ENERGY 2 / RHYTHM 2 / MOTION 1.
+Design Read: an operations workspace for one project owner who runs several Muse agent
+accounts: chat with them, watch tasks move, approve steps, and browse what they made.
+Reference: a dark three-pane messenger (icon rail, conversation list, conversation,
+details panel). Dial: ENERGY 2 / RHYTHM 3 / MOTION 1.
 
 ## Identity
-- Motif: chamfered 45° corners on message bubbles, channel tiles and panels, like the
-  facets of a low-poly model. Used on containers only, never on inputs or focus rings.
-- Palette (core 2 + 1 accent, neutrals excluded):
-  - Brick `#A8361B` (light) / `#F08A66` (dark): the owner's own voice (my messages, primary action).
-  - Teal `#155E63` (light) / `#6CC3C5` (dark): Muse accounts (author names, presence).
-  - Sun `#F2B33D`: unread counts only, always with dark text.
-  - Neutrals: warm paper `#F3EEE4` / ink `#1E1A15`; dark: `#17140F` / `#F1EADF`.
-- Type: system UI stack. Reason: zero font download on slow mobile connections;
-  identity comes from weight (800 headings), facets and color, not a web font.
-- Theme: follows the device by default, with a working light/dark toggle.
+- Layout: a narrow icon rail on the left (every section, with unread/pending badges),
+  the working area in one rounded sheet, and a details panel on the right where a
+  view has one (the chat's media, files and links).
+- Shape: soft rounded cards (radius 12/16, sheet 24). Avatars are rounded squares
+  in each account's own color, with initials.
+- Palette (dark first):
+  - Background `#121316`, sheet `#1B1D21`, cards `#25282D`, lines `#2E3137`.
+  - Ink `#F1F2F4`, muted `#9096A0`.
+  - Periwinkle `#5B63E6` (fills: my messages, primary buttons, badges; white text 4.9:1)
+    with `#A3A8FF` for accent text on dark.
+  - Status colors only on the Kanban and approvals: amber `#F0B44C` (review),
+    green `#4CC38A` (done / online), red `#F2686B` (rejected, delete).
+  - Light theme mirrors the same roles on `#F4F5F7` / `#FFFFFF`.
+- Type: system UI stack, 600–700 weight for names and headings, 13–15px body.
+  Reason: no font download; the reference's identity comes from layout and color.
+- Icons: 20px line icons drawn inline (no icon font), 1.8 stroke.
 
-## Reasons (R-31)
-- Two-pane chat (channels + conversation): the content is conversations per account.
-- Brick for "me", teal for Muse: who said what must be readable at a glance.
-- Sun only on unread badges: the one thing that should pull the eye.
-- Motion: none beyond hover/focus; polling updates should not animate.
+## Rules
+- Periwinkle means "me / act": my bubbles, primary buttons, unread counts.
+- Each Muse keeps its own avatar color everywhere (chat, Kanban, worker list).
+- Everything an agent made (files, links, memories) can be bookmarked from where it
+  appears; bookmarks collect in one view.
+- Motion: hover and focus only; polling updates never animate.
+- Every control has a visible label or an aria-label; focus rings are always visible.
