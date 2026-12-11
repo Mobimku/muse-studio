@@ -16,8 +16,9 @@ const STATUSES = [
 const STATUS_LABEL = Object.fromEntries(STATUSES.map((s) => [s.id, s.label]));
 const DAY_NAMES = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
 
-// ---------- icons ----------
+// Icons
 
+// Some paths are adapted from Feather Icons (MIT) and Lucide (ISC); see dash/ICONS-LICENSE.md.
 const ICONS = {
   home: "M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z",
   chat: "M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.6A8 8 0 1 1 21 12z",
@@ -34,6 +35,8 @@ const ICONS = {
   clip: "M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5",
   send: "M22 2 11 13M22 2l-7 20-4-9-9-4z",
   x: "M18 6 6 18M6 6l12 12",
+  grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+  more: "M6 12a1 1 0 1 0-2 0 1 1 0 0 0 2 0zM13 12a1 1 0 1 0-2 0 1 1 0 0 0 2 0zM20 12a1 1 0 1 0-2 0 1 1 0 0 0 2 0z",
   plus: "M12 5v14M5 12h14",
   back: "M15 18l-6-6 6-6",
   sun: "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4",
@@ -65,7 +68,7 @@ function icon(name) {
   return svg;
 }
 
-// ---------- DOM helpers ----------
+// DOM helpers
 
 const $ = (id) => document.getElementById(id);
 
@@ -162,7 +165,7 @@ function toast(text) {
   toastTimer = setTimeout(() => (t.hidden = true), 3200);
 }
 
-// ---------- API ----------
+// API
 
 async function api(url, opts) {
   const init = Object.assign({ credentials: "same-origin", headers: { Accept: "application/json" } }, opts || {});
@@ -216,7 +219,7 @@ async function uploadFile(file) {
 
 const rawUrl = (id, download) => "/api/media/raw?id=" + encodeURIComponent(id) + (download ? "&download=1" : "");
 
-// ---------- time and formatting ----------
+// Time and formatting
 
 const fmtTime = new Intl.DateTimeFormat("id", { timeZone: TZ, hour: "2-digit", minute: "2-digit" });
 const fmtDay = new Intl.DateTimeFormat("id", { timeZone: TZ, weekday: "long", day: "numeric", month: "long" });
@@ -275,32 +278,67 @@ function linkify(text) {
   return out;
 }
 
-// ---------- usage ----------
+// Usage, as each Muse account reports it with usage_report.
 
-const num = (v) => (v === null || v === undefined ? "—" : Number(v).toLocaleString("id", { maximumFractionDigits: 1 }));
+const num = (v) => (v === null || v === undefined ? "?" : Number(v).toLocaleString("id", { maximumFractionDigits: 1 }));
+
+/** Weekly percent used: the reported percent, or one computed from older used/limit reports. */
+function progressBar(pct, label) {
+  return h("div.progress", { role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": label }, h("span", { style: "width:" + pct + "%" }));
+}
+
+function usagePct(u) {
+  if (u.weekly_percent !== null && u.weekly_percent !== undefined) return Math.round(u.weekly_percent);
+  if (u.weekly_limit > 0 && u.weekly_used !== null && u.weekly_used !== undefined) return Math.min(100, Math.round((100 * u.weekly_used) / u.weekly_limit));
+  return null;
+}
+
+/** Same threshold as Muse Hub: warn from 80% used, or when Muse names a status other than SUFFICIENT. */
+function quotaWarning(u) {
+  const pct = usagePct(u);
+  const status = u.quota_status || "";
+  if ((status && status !== "SUFFICIENT" && /EXHAUST|DEPLET|EMPTY|LIMIT/.test(status)) || (pct !== null && pct >= 100)) return { cls: "rejected", text: "Kuota habis" };
+  if (status && status !== "SUFFICIENT") return { cls: "pending", text: "Status kuota: " + status };
+  if (pct !== null && pct >= 80) return { cls: "pending", text: "Kuota menipis" };
+  return null;
+}
+
+function readyTag(v) {
+  if (v === 1) return h("span.tag.ready", "Siap");
+  if (v === 0) return h("span.tag.rejected", "Tidak siap");
+  return h("span.tag", "Belum dilaporkan");
+}
 
 /** Latest self-reported Muse usage for an account row (or a history row). */
 function usageBlock(u, compact) {
   const at = u.usage_at ?? u.reported_at;
-  if (!at) return h("p.muted", { style: "font-size:12.5px" }, "Belum ada laporan usage.");
+  const gen = [
+    h("div.kv", h("span", "Generate gambar"), readyTag(at ? u.image_ready : null)),
+    h("div.kv", h("span", "Generate video"), readyTag(at ? u.video_ready : null)),
+  ];
+  if (!at) return h("div.stack", { style: "gap:6px" }, gen, h("p.muted", { style: "font-size:12.5px" }, "Belum ada laporan usage. Tekan Minta laporan usage."));
+  const pct = usagePct(u);
   const unit = u.usage_unit ?? u.unit ?? "";
-  const pct = u.weekly_limit > 0 && u.weekly_used !== null ? Math.min(100, Math.round((100 * u.weekly_used) / u.weekly_limit)) : null;
-  const left = pct === null ? null : u.weekly_limit - u.weekly_used;
-  const color = pct === null ? "var(--accent)" : pct >= 90 ? "var(--red)" : pct >= 70 ? "var(--amber)" : "var(--green)";
+  const warn = quotaWarning(u);
+  const weekly = u.weekly_label || (pct !== null ? pct + "% terpakai" : u.weekly_used !== null && u.weekly_used !== undefined ? num(u.weekly_used) + " / " + num(u.weekly_limit) + (unit ? " " + unit : "") : "Belum dilaporkan");
+  const bonus = u.bonus_label || (u.bonus_tokens !== null && u.bonus_tokens !== undefined ? num(u.bonus_tokens) + (unit ? " " + unit : "") : "Belum dilaporkan");
+  const reset = u.reset_label || (u.resets_at ? "Reset " + fmtShort.format(new Date(u.resets_at * 1000)) + " WIB" : "");
   const stale = Date.now() / 1000 - at > 2 * 86400;
   const note = u.usage_note ?? u.note;
   return h(
     "div.stack",
     { style: "gap:6px" },
-    h("div.kv", h("span", "Weekly usage"), h("b", num(u.weekly_used) + " / " + num(u.weekly_limit) + (unit ? " " + unit : "") + (pct !== null ? " (" + pct + "%)" : ""))),
+    gen,
+    h("div.kv", h("span", "Weekly usage"), h("b", weekly)),
     pct !== null
-      ? h("div.progress", { role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Weekly usage terpakai" }, h("span", { style: "width:" + pct + "%;background:" + color }))
+      ? progressBar(pct, "Weekly usage terpakai")
       : null,
-    left !== null && !compact ? h("div.kv", h("span", "Sisa minggu ini"), h("b", num(left) + (unit ? " " + unit : ""))) : null,
-    h("div.kv", h("span", "Bonus token"), h("b", num(u.bonus_tokens) + (unit && u.bonus_tokens !== null ? " " + unit : ""))),
-    u.resets_at ? h("div.kv", h("span", "Reset"), h("b", fmtShort.format(new Date(u.resets_at * 1000)) + " WIB")) : null,
-    note && !compact ? h("p", { style: "font-size:12.5px" }, note) : null,
-    h("p", { style: "font-size:12px;color:" + (stale ? "var(--amber)" : "var(--muted)") }, "Dilaporkan " + ago(at) + (stale ? " · mungkin sudah tidak akurat" : "")),
+    warn ? h("div", h("span.tag." + warn.cls, warn.text)) : null,
+    u.plan ? h("div.kv", h("span", "Paket"), h("b", u.plan)) : null,
+    h("div.kv", h("span", "Bonus token"), h("b", bonus)),
+    reset ? h("p.muted", { style: "font-size:12.5px" }, reset) : null,
+    note && (!compact || u.image_ready === 0 || u.video_ready === 0) ? h("p", { style: "font-size:12.5px" }, note) : null,
+    h("p.muted", { style: "font-size:12px" }, "Dilaporkan " + ago(at), stale ? h("span.tag.pending", { style: "margin-left:6px" }, "Lebih dari 2 hari, mungkin sudah berubah") : null),
   );
 }
 
@@ -313,7 +351,7 @@ async function askUsage(account) {
   }
 }
 
-// ---------- shared state ----------
+// Shared state
 
 const store = {
   accounts: [],
@@ -333,7 +371,7 @@ function displayName(account) {
   if (account === "all") return "Semua akun";
   if (account === "system") return "Sistem";
   const a = store.byName[account];
-  return a ? a.display_name : account || "—";
+  return a ? a.display_name : account || "Tidak diketahui";
 }
 
 function initials(name) {
@@ -384,7 +422,7 @@ function bookmarkBtn(kind, ref, title, on) {
   return b;
 }
 
-// ---------- dialog ----------
+// Dialog
 
 const dlg = {
   el: null,
@@ -427,6 +465,68 @@ $("dlg").addEventListener("click", (ev) => {
   if (ev.target === $("dlg")) dlg.close();
 });
 
+/** A button that opens a small action menu: arrow keys move, Escape closes and returns focus. */
+function menuButton(label, items) {
+  const wrap = h("div.menu-wrap");
+  const list = h(
+    "div.menu",
+    { role: "menu", "aria-label": label, hidden: true },
+    items.map((it) =>
+      h(
+        "button.menu-item" + (it.danger ? ".danger" : ""),
+        {
+          type: "button",
+          role: "menuitem",
+          tabindex: "-1",
+          onclick: () => {
+            close(true);
+            it.onclick();
+          },
+        },
+        icon(it.icon),
+        it.label,
+      ),
+    ),
+  );
+  const trigger = iconBtn("more", label, () => (list.hidden ? open() : close(true)));
+  trigger.setAttribute("aria-haspopup", "menu");
+  trigger.setAttribute("aria-expanded", "false");
+  const entries = () => [...list.querySelectorAll(".menu-item")];
+  const outside = (ev) => {
+    if (!wrap.contains(ev.target)) close(false);
+  };
+  function open() {
+    list.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    entries()[0].focus();
+    document.addEventListener("pointerdown", outside, true);
+  }
+  function close(refocus) {
+    if (list.hidden) return;
+    list.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+    document.removeEventListener("pointerdown", outside, true);
+    if (refocus) trigger.focus();
+  }
+  list.addEventListener("keydown", (ev) => {
+    const all = entries();
+    const i = all.indexOf(document.activeElement);
+    const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[ev.key];
+    if (to !== undefined) {
+      ev.preventDefault();
+      all[(to + all.length) % all.length].focus();
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      close(true);
+    } else if (ev.key === "Tab") {
+      close(false);
+    }
+  });
+  wrap.append(trigger, list);
+  return wrap;
+}
+
 function confirmDialog(title, text, okLabel, onok, danger) {
   const err = h("p.err", { role: "alert" });
   const ok = btn(okLabel, null, { cls: danger ? "danger" : "primary", type: "submit" });
@@ -447,13 +547,13 @@ function confirmDialog(title, text, okLabel, onok, danger) {
   });
 }
 
-// ---------- rail and routing ----------
+// Rail and routing
 
 const NAV_MAIN = [
-  { id: "home", label: "Beranda", icon: "home" },
-  { id: "chat", label: "Obrolan", icon: "chat" },
-  { id: "kanban", label: "Kanban", icon: "kanban" },
-  { id: "approvals", label: "Persetujuan", icon: "approve" },
+  { id: "home", label: "Beranda", icon: "home", phone: true },
+  { id: "chat", label: "Obrolan", icon: "chat", phone: true },
+  { id: "kanban", label: "Kanban", icon: "kanban", phone: true },
+  { id: "approvals", label: "Persetujuan", icon: "approve", phone: true },
   { id: "workers", label: "Worker", icon: "users" },
   { id: "workflow", label: "Workflow", icon: "flow" },
 ];
@@ -471,25 +571,58 @@ function navCount(id) {
   return 0;
 }
 
+function navButton(it, onclick) {
+  const n = navCount(it.id);
+  const b = h("button.nav" + (it.phone ? "" : ".desk-only"), { type: "button", onclick }, icon(it.icon), it.label);
+  if (it.id === route.view) b.setAttribute("aria-current", "page");
+  if (n > 0) {
+    b.append(h("span.count", { "aria-hidden": "true" }, n > 99 ? "99+" : String(n)));
+    b.append(h("span.sr", " (" + n + ")"));
+  }
+  return b;
+}
+
+/** Phones show four sections in the bottom bar; the rest and the theme switch live in this sheet. */
+function openMore() {
+  const items = [...NAV_MAIN, ...NAV_CONTENT].filter((it) => !it.phone);
+  const dark = theme() === "dark";
+  dlg.open({
+    title: "Bagian lain",
+    cls: "sheet",
+    body: [
+      h(
+        "div.more-grid",
+        items.map((it) =>
+          navButton({ ...it, phone: true }, () => {
+            dlg.close();
+            go("#/" + it.id);
+          }),
+        ),
+      ),
+      btn(dark ? "Ganti ke mode terang" : "Ganti ke mode gelap", () => {
+        $("theme-btn").click();
+        dlg.close();
+      }, { icon: dark ? "sun" : "moon" }),
+    ],
+  });
+}
+
+function renderMoreBtn() {
+  const b = $("more-btn");
+  const onSecondary = [...NAV_MAIN, ...NAV_CONTENT].some((it) => !it.phone && it.id === route.view);
+  b.replaceChildren(icon("grid"), "Lainnya");
+  if (onSecondary) b.setAttribute("aria-current", "page");
+  else b.removeAttribute("aria-current");
+}
+
 function renderRail() {
-  const cur = route.view;
+  renderMoreBtn();
   for (const [boxId, items] of [
     ["rail-main", NAV_MAIN],
     ["rail-content", NAV_CONTENT],
   ]) {
     const box = $(boxId);
-    box.replaceChildren(
-      ...items.map((it) => {
-        const n = navCount(it.id);
-        const b = h("button.nav", { type: "button", onclick: () => go("#/" + it.id) }, icon(it.icon), it.label);
-        if (it.id === cur) b.setAttribute("aria-current", "page");
-        if (n > 0) {
-          b.append(h("span.count", { "aria-hidden": "true" }, n > 99 ? "99+" : String(n)));
-          b.append(h("span.sr", " (" + n + ")"));
-        }
-        return b;
-      }),
-    );
+    box.replaceChildren(...items.map((it) => navButton(it, () => go("#/" + it.id))));
   }
 }
 
@@ -502,6 +635,7 @@ function renderThemeBtn() {
   b.replaceChildren(icon(dark ? "sun" : "moon"), dark ? "Terang" : "Gelap");
   b.setAttribute("aria-label", dark ? "Ganti ke mode terang" : "Ganti ke mode gelap");
 }
+$("more-btn").addEventListener("click", openMore);
 $("theme-btn").addEventListener("click", () => {
   const next = theme() === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = next;
@@ -536,6 +670,8 @@ function onRoute() {
   route.view = next.view;
   route.arg = next.arg;
   renderRail();
+  const nav = [...NAV_MAIN, ...NAV_CONTENT].find((it) => it.id === next.view);
+  document.title = (nav ? nav.label + " · " : "") + "Muse Studio";
   if (dlg.isOpen) dlg.close();
   if (same && current.update) {
     current.update(next.arg);
@@ -552,9 +688,7 @@ function viewHead(title, sub, ...actions) {
   return h("header.view-head", h("div.grow", h("h1", title), sid), actions);
 }
 
-// ============================================================
 // Beranda (brief)
-// ============================================================
 
 function homeView() {
   const body = h("div.view-body");
@@ -576,19 +710,6 @@ function homeView() {
     const hr = Number(new Intl.DateTimeFormat("en", { timeZone: TZ, hour: "numeric", hourCycle: "h23" }).format(new Date()));
     greet.textContent = hr < 11 ? "Selamat pagi" : hr < 15 ? "Selamat siang" : hr < 18 ? "Selamat sore" : "Selamat malam";
     date.textContent = fmtDay.format(new Date()) + " · WIB";
-    const t = d.totals || {};
-    const unread = Object.values(d.unread).reduce((a, b) => a + b, 0);
-    const stat = (v, l, hash) => h("button.stat", { type: "button", onclick: () => go(hash) }, h("span.v", String(v ?? 0)), h("span.l", l));
-    const stats = h(
-      "div.stats",
-      stat(d.approvals.length, "Menunggu persetujuan", "#/approvals"),
-      stat(t.review, "Perlu review", "#/kanban"),
-      stat(t.doing, "Sedang dikerjakan", "#/kanban"),
-      stat(t.todo, "Antre", "#/kanban"),
-      stat(unread, "Pesan belum dibaca", "#/chat"),
-      stat(t.media, "File di galeri", "#/gallery"),
-    );
-
     // Left column: what needs the owner, and what is moving.
     const needs = [];
     for (const a of d.approvals) needs.push(approvalItem(a, load));
@@ -600,6 +721,19 @@ function homeView() {
           avatar(tk.assignee, "sm"),
           h("div.grow", h("p.t", tk.title), h("p.s", displayName(tk.assignee) + " · minta review · " + ago(tk.updated_at))),
           h("span.tag.review", "Review"),
+        ),
+      );
+    }
+    for (const a of store.accounts) {
+      const warn = a.usage_at ? quotaWarning(a) : null;
+      if (!warn) continue;
+      needs.push(
+        h(
+          "button.item",
+          { type: "button", onclick: () => go("#/workers/" + a.account) },
+          avatar(a.account, "sm"),
+          h("div.grow", h("p.t", a.display_name + ": " + warn.text.toLowerCase()), h("p.s", (a.weekly_label || usagePct(a) + "% terpakai") + " · dilaporkan " + ago(a.usage_at))),
+          h("span.tag." + warn.cls, "Kuota"),
         ),
       );
     }
@@ -618,7 +752,7 @@ function homeView() {
                 "div.grow.stack",
                 { style: "gap:6px" },
                 h("div", h("p.t", tk.title), h("p.s", displayName(tk.assignee) + " · " + ago(tk.updated_at))),
-                h("div.progress", { role: "progressbar", "aria-valuenow": tk.progress, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Progres" }, h("span", { style: "width:" + tk.progress + "%" })),
+                progressBar(tk.progress, "Progres"),
               ),
               h("span.muted", tk.progress + "%"),
             ),
@@ -635,7 +769,7 @@ function homeView() {
                 "div.grow.stack",
                 { style: "gap:6px" },
                 h("p.t", r.name),
-                h("div.progress", h("span", { style: "width:" + Math.round((100 * r.done) / Math.max(1, r.steps)) + "%" })),
+                progressBar(Math.round((100 * r.done) / Math.max(1, r.steps)), "Langkah selesai"),
               ),
               h("span.muted", r.done + "/" + r.steps),
             ),
@@ -670,7 +804,7 @@ function homeView() {
       h("h2.section-title", "Aktivitas terbaru"),
       d.activity.length ? h("ul.card.activity", d.activity.map(activityItem)) : h("p.card.muted", "Belum ada aktivitas."),
     );
-    body.replaceChildren(stats, h("div.home-grid", { style: "margin-top:8px" }, left, right));
+    body.replaceChildren(h("div.home-grid", left, right));
   }
 
   return { el, mount: load, refresh: () => !dlg.isOpen && load() };
@@ -715,9 +849,7 @@ function approvalItem(a, after) {
   );
 }
 
-// ============================================================
 // Obrolan
-// ============================================================
 
 function chatView() {
   const st = { channel: null, lastId: 0, loading: false, filter: "", chFilter: "", pending: null, details: matchMedia("(min-width: 1181px)").matches, lastDay: "" };
@@ -727,7 +859,7 @@ function chatView() {
   const chState = h("div");
   const chPane = h("div.ch-pane", h("label.search", icon("search"), chSearch), chState, chList);
 
-  const title = h("h2", { id: "convo-h", tabindex: "-1" }, "Pilih kanal");
+  const title = h("h1", { id: "convo-h", tabindex: "-1" }, "Pilih kanal");
   const sub = h("p.sub");
   const searchToggle = iconBtn("search", "Cari pesan", () => {
     filterBox.hidden = !filterBox.hidden;
@@ -763,7 +895,7 @@ function chatView() {
   const readonlyNote = h("p.note", { hidden: true }, "Hanya baca: percakapan antar akun Muse. Untuk ikut bicara, buka kanal akun atau Semua akun.");
   const convo = h("section.convo", { "aria-label": "Percakapan" }, head, filterBox, msgState, msgs, composer, readonlyNote);
 
-  const details = h("aside.details", { "aria-labelledby": "det-h", hidden: !st.details });
+  const details = h("aside.details", { "aria-labelledby": "det-h", tabindex: "-1", hidden: !st.details });
   const chat = h("div.chat", { "data-pane": "list" }, chPane, convo, details);
   const el = h("section.view", { "aria-label": "Obrolan" }, chat);
 
@@ -776,6 +908,7 @@ function chatView() {
         name: a.display_name,
         sub: a.last_message || (online(a) ? "online" : "aktif " + ago(a.last_seen)),
         time: a.last_seen,
+        online: online(a),
       })),
       { id: "muse", account: null, name: "Antar Muse", sub: "Percakapan antar akun, hanya baca" },
     ];
@@ -795,7 +928,7 @@ function chatView() {
           av,
           h(
             "span.ch-main",
-            h("span.ch-top", h("span.ch-name", c.name), c.time ? h("span.ch-time", shortTime(c.time)) : null),
+            h("span.ch-top", h("span.ch-name", c.name, c.id.startsWith("dm:") ? h("span.sr", c.online ? ", online" : ", offline") : null), c.time ? h("span.ch-time", shortTime(c.time)) : null),
             h("span.ch-bot", h("span.ch-sub", c.sub), n > 0 && c.id !== st.channel ? h("span.badge", { "aria-label": n + " belum dibaca" }, n > 99 ? "99+" : String(n)) : null),
           ),
         );
@@ -809,12 +942,28 @@ function chatView() {
     renderChannels();
   });
 
+  // Below 1180px the panel covers the conversation, so it takes focus and Escape closes it.
+  const overlay = window.matchMedia("(max-width: 1180px)");
   function setDetails(on) {
     st.details = on;
     details.hidden = !on;
     detailsToggle.setAttribute("aria-pressed", String(on));
-    if (on) loadDetails();
+    if (on) {
+      loadDetails();
+      if (overlay.matches) details.focus();
+    } else if (overlay.matches && details.contains(document.activeElement)) {
+      detailsToggle.focus();
+    }
   }
+  details.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && overlay.matches) {
+      ev.stopPropagation();
+      details.hidden = true;
+      st.details = false;
+      detailsToggle.setAttribute("aria-pressed", "false");
+      detailsToggle.focus();
+    }
+  });
 
   function applyFilter(q) {
     st.filter = q.toLowerCase();
@@ -851,9 +1000,9 @@ function chatView() {
   function attachment(m) {
     const kind = kindOf(m.media_type);
     if (kind === "image") {
-      return h("button.attach", { type: "button", style: "border:0;padding:0;display:block;width:100%", onclick: () => openMedia({ id: m.media_id, filename: m.media_filename, content_type: m.media_type, size: m.media_size }) }, h("img", { src: rawUrl(m.media_id), alt: m.media_filename, loading: "lazy" }));
+      return h("button.attach", { type: "button", style: "border:0;padding:0;display:block;width:100%", onclick: () => openMedia({ id: m.media_id, filename: m.media_filename, content_type: m.media_type, size: m.media_size }) }, h("img", { src: rawUrl(m.media_id), alt: m.media_filename, loading: "lazy", width: 640, height: 480 }));
     }
-    if (kind === "video") return h("div.attach", h("video", { src: rawUrl(m.media_id), controls: true, preload: "metadata" }));
+    if (kind === "video") return h("div.attach", h("video", { src: rawUrl(m.media_id), controls: true, preload: "metadata", width: 640, height: 360 }));
     if (kind === "audio") return h("div.attach", { style: "background:none" }, h("audio", { src: rawUrl(m.media_id), controls: true, style: "width:100%" }));
     return h(
       "a.attach.attach-file",
@@ -918,6 +1067,7 @@ function chatView() {
             h("div.grow", h("p", { style: "font-weight:700;font-size:15px" }, displayName(acc)), h("p.muted.mono", "@" + acc), h("p.muted", { style: "font-size:12.5px" }, online(a) ? "online" : "aktif " + ago(a && a.last_seen))),
           ),
           a && a.current_task ? h("p.card", { style: "font-size:13px" }, h("span.muted", "Sedang mengerjakan "), "#" + a.current_task) : null,
+          a ? h("div.stack", { style: "gap:4px" }, h("div.kv", h("span", "Generate gambar"), readyTag(a.usage_at ? a.image_ready : null)), h("div.kv", h("span", "Generate video"), readyTag(a.usage_at ? a.video_ready : null))) : null,
           h(
             "div.quick",
             quick("task", "Tugas baru untuk " + displayName(acc), () => openTask(null, null, { assignee: acc })),
@@ -931,13 +1081,13 @@ function chatView() {
       }
       parts.push(
         h("h3.section-title", h("span", "Foto & Video", h("span.n", String(d.media_total))), d.media_total ? h("button.link-btn", { type: "button", onclick: () => go("#/gallery") }, "Lihat semua") : null),
-        d.media.length ? h("div.thumbs", d.media.map((m) => thumb(m))) : h("p.muted", "Belum ada."),
+        d.media.length ? h("div.thumbs", d.media.map((m) => thumb(m))) : h("p.muted", "Belum ada foto atau video di kanal ini. Kirim lewat tombol Lampirkan file di kotak pesan."),
         h("h3.section-title", h("span", "File", h("span.n", String(Math.max(0, d.files_total)))), d.files_total > 0 ? h("button.link-btn", { type: "button", onclick: () => go("#/gallery/file") }, "Lihat semua") : null),
         d.files.length
           ? h("ul", d.files.map((f) => h("li", h("a.file-row", { href: rawUrl(f.id, true), download: f.filename, style: "color:inherit;text-decoration:none" }, h("span.file-ico", ext(f.filename).slice(0, 4)), h("span.grow", h("p.t.clip", f.filename), h("p.s", bytes(f.size) + " · " + displayName(f.uploaded_by)))))))
-          : h("p.muted", "Belum ada."),
+          : h("p.muted", "Belum ada file selain gambar dan video di kanal ini."),
         h("h3.section-title", h("span", "Link", h("span.n", String(d.links_total))), d.links_total ? h("button.link-btn", { type: "button", onclick: () => go("#/links") }, "Lihat semua") : null),
-        d.links.length ? h("ul", d.links.map((l) => h("li", linkRow(l)))) : h("p.muted", "Belum ada."),
+        d.links.length ? h("ul", d.links.map((l) => h("li", linkRow(l)))) : h("p.muted", "Belum ada link yang dikirim di kanal ini."),
       );
       details.replaceChildren(...parts.filter(Boolean));
     } catch (e) {
@@ -1075,9 +1225,7 @@ function linkRow(l) {
   );
 }
 
-// ============================================================
 // Kanban
-// ============================================================
 
 function kanbanView() {
   const st = { tasks: [], who: "", dragging: null };
@@ -1136,7 +1284,7 @@ function kanbanView() {
       { type: "button", draggable: "true", "data-id": t.id, onclick: () => openTask(t.id, load) },
       h("p.t", t.title),
       t.run_name ? h("span.tag", { style: "justify-self:start" }, icon("flow"), t.run_name) : null,
-      t.progress > 0 && t.status !== "done" ? h("div.progress", { "aria-label": "Progres " + t.progress + "%" }, h("span", { style: "width:" + t.progress + "%" })) : null,
+      t.progress > 0 && t.status !== "done" ? progressBar(t.progress, "Progres") : null,
       h(
         "div.meta",
         t.assignee ? avatar(t.assignee, "xs") : null,
@@ -1323,9 +1471,7 @@ async function openTask(id, after, preset) {
   });
 }
 
-// ============================================================
 // Persetujuan
-// ============================================================
 
 function approvalsView() {
   const st = { status: "pending" };
@@ -1352,7 +1498,18 @@ function approvalsView() {
     try {
       const d = await api("/api/approvals?status=" + st.status);
       if (!d.approvals.length) {
-        list.replaceChildren(empty("approve", st.status === "pending" ? "Tidak ada permintaan yang menunggu." : "Belum ada."));
+        list.replaceChildren(
+          empty(
+            "approve",
+            st.status === "pending"
+              ? "Tidak ada permintaan yang menunggu. Muse mengirim permintaan dengan approval_request sebelum langkah penting."
+              : st.status === "approved"
+                ? "Belum ada permintaan yang kamu setujui."
+                : st.status === "rejected"
+                  ? "Belum ada permintaan yang kamu tolak."
+                  : "Belum ada permintaan persetujuan dari Muse.",
+          ),
+        );
         return;
       }
       list.replaceChildren(
@@ -1383,9 +1540,7 @@ function approvalsView() {
   };
 }
 
-// ============================================================
 // Worker (accounts and tokens)
-// ============================================================
 
 function workersView() {
   const grid = h("div.grid-cards");
@@ -1394,7 +1549,7 @@ function workersView() {
     { "aria-labelledby": "wk-h" },
     h(
       "header.view-head",
-      h("div.grow", h("h1", { id: "wk-h" }, "Worker"), h("p.sub", "Akun Muse, usage mingguan dan bonus token yang mereka laporkan. Buka kartu untuk ganti nama, warna, dan token.")),
+      h("div.grow", h("h1", { id: "wk-h" }, "Worker"), h("p.sub", "Akun Muse, kesiapan generate gambar dan video, serta usage yang mereka laporkan sendiri.")),
       btn("Minta laporan usage", () => askUsage(""), { icon: "activity" }),
       btn("Akun Muse", newAccount, { cls: "primary", icon: "plus" }),
     ),
@@ -1418,20 +1573,83 @@ function workersView() {
       grid.replaceChildren(empty("users", "Belum ada akun Muse.", btn("Tambah akun pertama", newAccount, { cls: "primary", icon: "plus" })));
       return;
     }
-    grid.replaceChildren(
-      ...data.accounts.map((a) => {
-        const active = data.tokens.filter((t) => t.account === a.account && !t.revoked_at).length;
-        return h(
-          "button.worker",
-          { type: "button", onclick: () => go("#/workers/" + a.account) },
-          h("div.row", avatar(a.account, null, true), h("div.grow", h("p.name.clip", a.display_name), h("p.muted.mono.clip", "@" + a.account))),
-          h("div.kv", h("span", "Status"), h("b", online(a) ? "Online" : "Aktif " + ago(a.last_seen))),
-          h("div.kv", h("span", "Mengerjakan"), h("b.clip", { style: "max-width:60%" }, a.current_task ? "#" + a.current_task : "—")),
-          h("div.kv", h("span", "Tugas terbuka"), h("b", String(a.open_tasks))),
-          h("div.kv", h("span", "Token dashboard aktif"), h("b", String(active))),
-          h("div", { style: "border-top:1px solid var(--line);padding-top:10px" }, usageBlock(a, true)),
-        );
-      }),
+    grid.replaceChildren(...data.accounts.map(accountCard));
+  }
+
+  function removeAccount(a) {
+    confirmDialog(
+      "Hapus " + a.display_name + "?",
+      "Akun ini hilang dari daftar dan semua token dashboard-nya dicabut, jadi Muse ini tidak bisa masuk lagi. Pesan, tugas, memori, dan file yang sudah ada tetap tersimpan.",
+      "Hapus akun",
+      async () => {
+        await api("/api/accounts/remove", { json: { account: a.account } });
+        toast(a.display_name + " dihapus");
+        await refreshOverview();
+        await load();
+      },
+      true,
+    );
+  }
+
+  function genTag(what, v) {
+    if (v === 1) return h("span.tag.ready", what + " siap");
+    if (v === 0) return h("span.tag.rejected", what + " tidak siap");
+    return h("span.tag", what + " belum dilaporkan");
+  }
+
+  function usageMini(a) {
+    if (!a.usage_at) {
+      return h("div.row", h("p.muted.grow", { style: "font-size:12.5px" }, "Belum ada laporan usage."), h("button.link-btn", { type: "button", onclick: () => askUsage(a.account) }, "Minta laporan"));
+    }
+    const pct = usagePct(a);
+    const warn = quotaWarning(a);
+    const bits = [a.bonus_label ? "Bonus " + a.bonus_label : null, "dilaporkan " + ago(a.usage_at)].filter(Boolean).join(" · ");
+    return [
+      h("div.kv", h("span", "Weekly usage"), h("b", a.weekly_label || (pct !== null ? pct + "% terpakai" : "Belum dilaporkan"))),
+      pct !== null ? progressBar(pct, "Weekly usage " + a.display_name) : null,
+      h("div.row.wrap", { style: "gap:6px" }, warn ? h("span.tag." + warn.cls, warn.text) : null, h("span.muted", { style: "font-size:12px" }, bits)),
+    ];
+  }
+
+  function accountCard(a) {
+    const hid = "acc-" + a.account;
+    const on = online(a);
+    return h(
+      "article.acard",
+      { style: "--c:" + a.color, "aria-labelledby": hid },
+      h(
+        "div.acard-top",
+        h("span.acard-mono", { "aria-hidden": "true" }, initials(a.display_name)),
+        h(
+          "div.acard-corner",
+          menuButton("Pilihan lain untuk " + a.display_name, [
+            { label: "Buka obrolan", icon: "chat", onclick: () => go("#/chat/dm:" + a.account) },
+            { label: "Lihat tugas di Kanban", icon: "kanban", onclick: () => go("#/kanban/" + a.account) },
+            { label: "Tugas baru", icon: "plus", onclick: () => openTask(null, load, { assignee: a.account }) },
+            { label: "Minta laporan usage", icon: "activity", onclick: () => askUsage(a.account) },
+            { label: "Ubah nama, warna, dan token", icon: "edit", onclick: () => go("#/workers/" + a.account) },
+            { label: "Hapus akun", icon: "trash", danger: true, onclick: () => removeAccount(a) },
+          ]),
+          iconBtn("trash", "Hapus " + a.display_name, () => removeAccount(a)),
+        ),
+      ),
+      h(
+        "div.acard-body",
+        h(
+          "div.acard-name",
+          h("h2.clip", { id: hid }, a.display_name),
+          h("span.pill" + (on ? ".on" : ""), h("span.dot" + (on ? ".on" : "")), on ? "Online" : "Aktif " + ago(a.last_seen)),
+        ),
+        h("p.acard-sub.clip", "@" + a.account + " · " + (a.current_task ? "mengerjakan #" + a.current_task : "tidak sedang mengerjakan tugas")),
+        h("div.acard-gen", genTag("Gambar", a.usage_at ? a.image_ready : null), genTag("Video", a.usage_at ? a.video_ready : null)),
+        h(
+          "div.acard-foot",
+          h("span.acard-stat", { title: "Tugas terbuka" }, icon("kanban"), h("b", String(a.open_tasks)), h("span.sr", " tugas terbuka")),
+          h("span.acard-stat", { title: "File yang diunggah" }, icon("image"), h("b", String(a.media_count ?? 0)), h("span.sr", " file diunggah")),
+          btn("Obrolan", () => go("#/chat/dm:" + a.account), { cls: "pill-btn", icon: "chat" }),
+        ),
+      ),
+      h("div.acard-usage", usageMini(a)),
     );
   }
 
@@ -1511,7 +1729,17 @@ function workersView() {
                 h(
                   "li",
                   timeEl(u.reported_at, shortTime(u.reported_at)),
-                  h("span.grow", num(u.weekly_used) + " / " + num(u.weekly_limit) + " " + (u.unit || "") + " · bonus " + num(u.bonus_tokens)),
+                  h(
+                    "span.grow",
+                    [
+                      usagePct(u) !== null ? usagePct(u) + "% terpakai" : null,
+                      u.bonus_label ? "bonus " + u.bonus_label : u.bonus_tokens !== null ? "bonus " + num(u.bonus_tokens) + " " + (u.unit || "") : null,
+                      u.image_ready === null ? null : "gambar " + (u.image_ready ? "siap" : "tidak siap"),
+                      u.video_ready === null ? null : "video " + (u.video_ready ? "siap" : "tidak siap"),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || "Laporan tanpa angka",
+                  ),
                 ),
               ),
             ),
@@ -1622,9 +1850,7 @@ function workersView() {
   };
 }
 
-// ============================================================
 // Workflow (templates, runs, routines)
-// ============================================================
 
 function workflowView() {
   const st = { tab: "templates" };
@@ -1702,8 +1928,8 @@ function workflowView() {
             h(
               "div.grow.stack",
               { style: "gap:6px" },
-              h("div", h("p.t", r.name), h("p.s", (r.status === "running" ? "Sekarang: " + (r.current || "—") : "Selesai " + ago(r.finished_at)) + " · dimulai " + ago(r.created_at))),
-              h("div.progress", h("span", { style: "width:" + Math.round((100 * r.done) / Math.max(1, r.steps)) + "%" })),
+              h("div", h("p.t", r.name), h("p.s", (r.status === "running" ? "Sekarang: " + (r.current || "belum ada langkah") : "Selesai " + ago(r.finished_at)) + " · dimulai " + ago(r.created_at))),
+              progressBar(Math.round((100 * r.done) / Math.max(1, r.steps)), "Langkah selesai"),
             ),
             h("span.muted", r.done + "/" + r.steps),
             r.status === "running"
@@ -1881,9 +2107,7 @@ function workflowView() {
   return { el, mount: setTab, update: setTab, refresh: () => !dlg.isOpen && st.tab === "runs" && load() };
 }
 
-// ============================================================
 // Library (memories)
-// ============================================================
 
 function libraryView() {
   const st = { q: "", author: "", key: "" };
@@ -2020,9 +2244,7 @@ function libraryView() {
   };
 }
 
-// ============================================================
 // Galeri
-// ============================================================
 
 function galleryView() {
   const st = { kind: "all", by: "" };
@@ -2181,9 +2403,7 @@ async function openMedia(m) {
   });
 }
 
-// ============================================================
 // Link
-// ============================================================
 
 function linksView() {
   const q = input({ type: "search", placeholder: "Saring link", "aria-label": "Saring link" });
@@ -2228,9 +2448,7 @@ function linksView() {
   return { el, mount: load };
 }
 
-// ============================================================
 // Bookmark
-// ============================================================
 
 function bookmarksView() {
   const st = { kind: "" };
@@ -2316,9 +2534,7 @@ function bookmarksView() {
   return { el, mount: load };
 }
 
-// ============================================================
 // boot and polling
-// ============================================================
 
 const VIEWS = {
   home: homeView,

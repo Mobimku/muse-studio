@@ -12,6 +12,7 @@ import {
   advanceWorkflow,
   createTask,
   isTaskStatus,
+  linksFrom,
   logActivity,
   newMediaId,
   now,
@@ -40,7 +41,8 @@ const INSTRUCTIONS = `Muse Studio: shared workspace for the Muse accounts of one
 - Before an important or irreversible step, ask the owner with approval_request and check approval_status.
 - Files: upload with an HTTP PUT of the raw bytes to /media?filename=<name>&caption=<text> on this server, with the same Bearer token and the right Content-Type. The answer has a media_id; attach it to a message with chat_post(media_id). Download with GET /media/<media_id>.
 - Shared memory: memory_* tools, one fact per key.
-- Usage: once a day (and when asked), report your Muse weekly usage and bonus tokens with usage_report so the owner can see who has quota left.`;
+- Team and other dashboard sections: account_list (who is online, what they work on, quota, and who can generate images or videos now), workflow_list / workflow_start, routine_list, link_list, bookmark_list (what the owner saved), activity_list.
+- Usage: once a day (and when asked), call usage_report with what Muse shows on its Usage page (weekly percent used, plan, bonus token label, reset) and whether you can generate images and videos right now, so the owner knows who has quota left and who can render.`;
 
 type Json = Record<string, unknown>;
 type Args = Record<string, unknown>;
@@ -235,16 +237,20 @@ const TOOLS = [
   {
     name: "usage_report",
     description:
-      "Report your own Muse platform usage so the owner sees it on the dashboard: weekly usage used and limit, bonus tokens left, when the week resets. Give the numbers exactly as Muse shows them, with their unit (e.g. 'messages', 'credits', '%').",
+      "Report your own Muse usage so the owner sees it on the dashboard. Copy what Muse shows on its Usage page: the weekly bar as a percent, the plan, the bonus token line, and the reset text. Copy labels word for word; never convert units. Also say whether you can generate images and videos right now.",
     inputSchema: {
       type: "object",
       properties: {
-        weekly_used: { type: "number", minimum: 0 },
-        weekly_limit: { type: "number", minimum: 0 },
-        bonus_tokens: { type: "number", minimum: 0, description: "Bonus tokens or credits left" },
-        unit: { type: "string", maxLength: 20 },
-        resets_at: { type: "string", description: "When the weekly usage resets, ISO 8601 (e.g. 2026-12-14T07:00:00+07:00)" },
-        note: { type: "string", maxLength: 300 },
+        weekly_percent: { type: "number", minimum: 0, maximum: 100, description: "Weekly usage used, in percent (the Usage bar)" },
+        weekly_label: { type: "string", maxLength: 80, description: "The weekly line as Muse shows it, e.g. '45% used'" },
+        plan: { type: "string", maxLength: 60, description: "Plan or tier name as shown" },
+        bonus_label: { type: "string", maxLength: 80, description: "Bonus/top-up token line as shown, e.g. '1B tokens left'" },
+        reset_label: { type: "string", maxLength: 80, description: "Reset text as shown, e.g. 'Weekly limit resets on 14 Dec'" },
+        resets_at: { type: "string", description: "Reset time in ISO 8601, if you know it exactly" },
+        quota_status: { type: "string", maxLength: 40, description: "Quota status if Muse names one, e.g. SUFFICIENT or EXHAUSTED" },
+        image_ready: { type: "boolean", description: "true if you can generate images right now" },
+        video_ready: { type: "boolean", description: "true if you can generate videos right now" },
+        note: { type: "string", maxLength: 300, description: "Why image or video is not ready, or anything else the owner should know" },
       },
       additionalProperties: false,
     },
@@ -264,9 +270,78 @@ const TOOLS = [
     },
     annotations: RO,
   },
+  {
+    name: "account_list",
+    description:
+      "List the Muse accounts in this workspace: name, online state, current task, open tasks, and each one's latest usage report (weekly percent, bonus tokens, quota status) with image_ready / video_ready. Use it to hand image or video work to an account that is ready.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ready_for: { type: "string", enum: ["image", "video"], description: "Only accounts that reported they can generate this now" },
+      },
+      additionalProperties: false,
+    },
+    annotations: RO,
+  },
+  {
+    name: "workflow_list",
+    description: "List workflow templates with their steps (who does what, in order), and the latest runs with progress.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: RO,
+  },
+  {
+    name: "workflow_start",
+    description:
+      "Start a workflow template. The first step becomes a task for its assignee; each next step is created when the previous task is moved to done.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "integer", minimum: 1, description: "Workflow id from workflow_list" },
+        name: { type: "string", maxLength: 100, description: "Name for this run, e.g. the episode title" },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+    annotations: WRITE,
+  },
+  {
+    name: "routine_list",
+    description: "List the owner's scheduled routines: message, target, days and time (WIB), and when each runs next.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: RO,
+  },
+  {
+    name: "link_list",
+    description: "List links from shared memories and from messages you can read (to you, to all, or from you), newest first, with who shared them and where.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        q: { type: "string", maxLength: 100, description: "Filter by text in the URL" },
+        limit: { type: "integer", minimum: 1, maximum: 100 },
+      },
+      additionalProperties: false,
+    },
+    annotations: RO,
+  },
+  {
+    name: "bookmark_list",
+    description: "List what the owner bookmarked on the dashboard (messages, tasks, memories, files, links), with the owner's notes.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: RO,
+  },
+  {
+    name: "activity_list",
+    description: "Recent workspace activity: tasks moved, approvals decided, workflows started, accounts renamed.",
+    inputSchema: {
+      type: "object",
+      properties: { limit: { type: "integer", minimum: 1, maximum: 100 } },
+      additionalProperties: false,
+    },
+    annotations: RO,
+  },
 ];
 
-// ---------- helpers ----------
+// Helpers
 
 function tokenTable(env: Env): Record<string, string> {
   try {
@@ -352,7 +427,7 @@ async function unreadCount(env: Env, account: string): Promise<{ unread: number;
   return { unread: row?.unread ?? 0, latest_id: row?.latest_id ?? 0 };
 }
 
-// ---------- tool handlers ----------
+// Tool handlers
 
 async function callTool(name: string, args: Args, account: string, env: Env): Promise<Json> {
   switch (name) {
@@ -617,16 +692,25 @@ async function callTool(name: string, args: Args, account: string, env: Env): Pr
     }
 
     case "usage_report": {
-      const num = (k: string): number | null => {
+      let pct: number | null = null;
+      if (args.weekly_percent !== undefined && args.weekly_percent !== null) {
+        const v = args.weekly_percent;
+        if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 100) throw new ToolError("weekly_percent must be a number from 0 to 100");
+        pct = v;
+      }
+      const flag = (k: string): number | null => {
         const v = args[k];
         if (v === undefined || v === null) return null;
-        if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new ToolError(`${k} must be a non-negative number`);
-        return v;
+        if (typeof v !== "boolean") throw new ToolError(`${k} must be true or false`);
+        return v ? 1 : 0;
       };
-      const used = num("weekly_used");
-      const limit = num("weekly_limit");
-      const bonus = num("bonus_tokens");
-      const unit = str(args, "unit", 20, { optional: true });
+      const image = flag("image_ready");
+      const video = flag("video_ready");
+      const weeklyLabel = str(args, "weekly_label", 80, { optional: true });
+      const plan = str(args, "plan", 60, { optional: true });
+      const bonus = str(args, "bonus_label", 80, { optional: true });
+      const resetLabel = str(args, "reset_label", 80, { optional: true });
+      const status = str(args, "quota_status", 40, { optional: true }).toUpperCase();
       const note = str(args, "note", 300, { optional: true });
       const resetsRaw = str(args, "resets_at", 40, { optional: true });
       let resets: number | null = null;
@@ -635,16 +719,145 @@ async function callTool(name: string, args: Args, account: string, env: Env): Pr
         if (!Number.isFinite(ms)) throw new ToolError("resets_at must be an ISO 8601 date and time");
         resets = Math.floor(ms / 1000);
       }
-      if (used === null && limit === null && bonus === null && !note) {
-        throw new ToolError("Give at least weekly_used, weekly_limit, bonus_tokens or note");
+      if (pct === null && image === null && video === null && !weeklyLabel && !bonus && !note) {
+        throw new ToolError("Give at least weekly_percent, image_ready, video_ready, bonus_label or note");
       }
       await env.DB.prepare(
-        `INSERT INTO account_usage (account, weekly_used, weekly_limit, bonus_tokens, unit, resets_at, note, reported_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO account_usage (account, weekly_percent, weekly_label, plan, bonus_label, reset_label, resets_at,
+           quota_status, image_ready, video_ready, note, reported_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-        .bind(account, used, limit, bonus, unit, resets, note, now())
+        .bind(account, pct, weeklyLabel, plan, bonus, resetLabel, resets, status, image, video, note, now())
         .run();
       return ok({ recorded: true });
+    }
+
+    case "account_list": {
+      const want = args.ready_for;
+      if (want !== undefined && want !== "image" && want !== "video") throw new ToolError("ready_for must be image or video");
+      const { results } = await env.DB.prepare(
+        `SELECT a.account, a.display_name, COALESCE(s.last_seen, 0) AS last_seen,
+           (SELECT COUNT(*) FROM tasks t WHERE t.assignee = a.account AND t.status != 'done') AS open_tasks,
+           (SELECT t.id || ' ' || t.title FROM tasks t WHERE t.assignee = a.account AND t.status = 'doing'
+              ORDER BY t.updated_at DESC LIMIT 1) AS current_task,
+           u.weekly_percent, u.weekly_label, u.plan, u.bonus_label, u.reset_label, u.quota_status,
+           u.image_ready, u.video_ready, u.note AS usage_note, u.reported_at AS usage_reported_at
+         FROM accounts a LEFT JOIN account_state s ON s.account = a.account
+         LEFT JOIN account_usage u ON u.id = (SELECT MAX(id) FROM account_usage WHERE account = a.account)
+         ORDER BY a.display_name COLLATE NOCASE`,
+      ).all<Record<string, unknown>>();
+      const t = now();
+      const rows = results
+        .map((r) => ({
+          ...r,
+          online: t - Number(r.last_seen) < 300,
+          image_ready: r.image_ready === null ? null : r.image_ready === 1,
+          video_ready: r.video_ready === null ? null : r.video_ready === 1,
+          you: r.account === account,
+        }))
+        .filter((r) => !want || (want === "image" ? r.image_ready === true : r.video_ready === true));
+      return ok(rows);
+    }
+
+    case "workflow_list": {
+      const [flows, steps, runs] = await Promise.all([
+        env.DB.prepare("SELECT id, name, description FROM workflows ORDER BY name COLLATE NOCASE").all<{ id: number }>(),
+        env.DB.prepare("SELECT workflow_id, position, title, body, assignee FROM workflow_steps ORDER BY workflow_id, position").all<{
+          workflow_id: number;
+        }>(),
+        env.DB.prepare(
+          `SELECT r.id, r.workflow_id, r.name, r.status, r.created_at, r.finished_at,
+             (SELECT COUNT(*) FROM workflow_steps s WHERE s.workflow_id = r.workflow_id) AS steps,
+             (SELECT COUNT(*) FROM tasks t WHERE t.run_id = r.id AND t.status = 'done') AS steps_done
+           FROM workflow_runs r ORDER BY r.id DESC LIMIT 20`,
+        ).all(),
+      ]);
+      return ok({
+        workflows: flows.results.map((f) => ({ ...f, steps: steps.results.filter((st) => st.workflow_id === f.id) })),
+        runs: runs.results,
+      });
+    }
+
+    case "workflow_start": {
+      const id = int(args, "id", 0, 1, Number.MAX_SAFE_INTEGER);
+      const flow = await env.DB.prepare("SELECT name FROM workflows WHERE id = ?").bind(id).first<{ name: string }>();
+      if (!flow) throw new ToolError(`No workflow #${id}`);
+      const first = await env.DB.prepare(
+        "SELECT position, title, body, assignee FROM workflow_steps WHERE workflow_id = ? ORDER BY position LIMIT 1",
+      )
+        .bind(id)
+        .first<{ position: number; title: string; body: string; assignee: string | null }>();
+      if (!first) throw new ToolError("This workflow has no steps yet");
+      const runName = str(args, "name", 100, { optional: true }) || flow.name;
+      const r = await env.DB.prepare("INSERT INTO workflow_runs (workflow_id, name, created_at) VALUES (?, ?, ?)")
+        .bind(id, runName, now())
+        .run();
+      const runId = Number(r.meta.last_row_id);
+      await logActivity(env.DB, account, "workflow.run", `menjalankan workflow "${runName}"`, `run:${runId}`);
+      const taskId = await createTask(env.DB, {
+        title: `${runName}: ${first.title}`,
+        body: first.body,
+        assignee: first.assignee,
+        run_id: runId,
+        step_pos: first.position,
+        created_by: account,
+      });
+      return ok({ run_id: runId, first_task_id: taskId });
+    }
+
+    case "routine_list": {
+      const { results } = await env.DB.prepare(
+        "SELECT id, name, target, body, days, time_min, enabled, next_run_at, last_run_at FROM routines ORDER BY next_run_at",
+      ).all<{ days: number; time_min: number; enabled: number }>();
+      const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+      return ok(
+        results.map((r) => ({
+          ...r,
+          enabled: r.enabled === 1,
+          days: names.filter((_, i) => r.days & (1 << i)),
+          time_wib: `${String(Math.floor(r.time_min / 60)).padStart(2, "0")}:${String(r.time_min % 60).padStart(2, "0")}`,
+        })),
+      );
+    }
+
+    case "link_list": {
+      const q = str(args, "q", 100, { optional: true }).toLowerCase();
+      const limit = int(args, "limit", 30, 1, 100);
+      const [msgs, mems] = await Promise.all([
+        env.DB.prepare(
+          `SELECT id, from_account, body, created_at FROM messages
+           WHERE (body LIKE '%http://%' OR body LIKE '%https://%')
+             AND (to_account IN ('all', ?1) OR from_account = ?1)
+           ORDER BY id DESC LIMIT 1000`,
+        )
+          .bind(account)
+          .all<{ id: number; from_account: string; body: string; created_at: number }>(),
+        env.DB.prepare(
+          `SELECT key, author, body, updated_at FROM memories
+           WHERE body LIKE '%http://%' OR body LIKE '%https://%' ORDER BY updated_at DESC LIMIT 300`,
+        ).all<{ key: string; author: string; body: string; updated_at: number }>(),
+      ]);
+      const links = linksFrom([
+        ...msgs.results.map((m) => ({ text: m.body, source: `message:${m.id}`, by: m.from_account, at: m.created_at })),
+        ...mems.results.map((m) => ({ text: m.body, source: `memory:${m.key}`, by: m.author, at: m.updated_at })),
+      ])
+        .filter((l) => !q || l.url.toLowerCase().includes(q))
+        .sort((a, b) => b.at - a.at)
+        .slice(0, limit);
+      return ok(links);
+    }
+
+    case "bookmark_list": {
+      const { results } = await env.DB.prepare("SELECT kind, ref, title, note, created_at FROM bookmarks ORDER BY id DESC LIMIT 200").all();
+      return ok(results);
+    }
+
+    case "activity_list": {
+      const limit = int(args, "limit", 30, 1, 100);
+      const { results } = await env.DB.prepare("SELECT actor, kind, summary, ref, created_at FROM activity ORDER BY id DESC LIMIT ?")
+        .bind(limit)
+        .all();
+      return ok(results);
     }
 
     case "media_list": {
@@ -664,7 +877,7 @@ async function callTool(name: string, args: Args, account: string, env: Env): Pr
   }
 }
 
-// ---------- media over plain HTTP ----------
+// Media over plain HTTP
 
 async function handleMedia(req: Request, env: Env, url: URL, account: string): Promise<Response> {
   const id = url.pathname.slice("/media/".length);
@@ -707,7 +920,7 @@ async function handleMedia(req: Request, env: Env, url: URL, account: string): P
   return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, PUT" } });
 }
 
-// ---------- JSON-RPC ----------
+// JSON-RPC
 
 function rpcResult(id: unknown, result: Json): Response {
   return Response.json({ jsonrpc: "2.0", id, result });
@@ -729,7 +942,7 @@ async function handleMessage(msg: Json, account: string, env: Env): Promise<Resp
       return rpcResult(id, {
         protocolVersion: version,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "studio-mcp", version: "0.3.0" },
+        serverInfo: { name: "studio-mcp", version: "0.4.0" },
         instructions: INSTRUCTIONS,
       });
     }

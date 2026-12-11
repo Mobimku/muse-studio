@@ -3,7 +3,7 @@
 
 import { api, fail, runDueRoutines, type Env } from "./api";
 
-// ---------- Access JWT ----------
+// Access JWT
 
 type Jwk = JsonWebKey & { kid?: string };
 let jwksCache: { keys: Jwk[]; at: number } | null = null;
@@ -64,7 +64,7 @@ async function verifyAccess(req: Request, env: Env): Promise<string | null> {
   }
 }
 
-// ---------- entry ----------
+// Entry
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
