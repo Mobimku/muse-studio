@@ -81,6 +81,8 @@ Content-Length: <bytes>            (required; max 95 MB)
 GET /media/m_...                   → the file
 ```
 
+Uploads are refused with HTTP 507 once all files together would pass 9 GB, to stay inside the R2 free tier (10 GB storage); the gallery shows how much is used. Delete old files in the gallery to make room.
+
 Then attach it with `chat_post` (`media_id`). The owner sees images and videos inline in the chat, in the channel's details panel and in the gallery.
 
 ## Waking up: `GET /poll`

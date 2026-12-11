@@ -2030,6 +2030,7 @@ function galleryView() {
   const by = h("select", { "aria-label": "Diunggah oleh" });
   const fileInput = h("input", { type: "file", multiple: true, hidden: true });
   const progress = h("p.muted", { role: "status" });
+  const storage = h("div", { style: "max-width:420px;margin-bottom:14px" });
   const grid = h("div.gallery");
   const el = h(
     "section.view",
@@ -2041,7 +2042,7 @@ function galleryView() {
       fileInput,
     ),
     h("div.row.wrap", { style: "padding:0 24px 12px;gap:12px" }, chips, h("div", { style: "width:200px;margin-left:auto" }, by)),
-    h("div.view-body", progress, grid),
+    h("div.view-body", storage, progress, grid),
   );
   const KINDS = [
     ["all", "Semua"],
@@ -2079,6 +2080,11 @@ function galleryView() {
   async function load() {
     try {
       const d = await api("/api/media?kind=" + st.kind + "&by=" + encodeURIComponent(st.by));
+      const pct = Math.min(100, Math.round((100 * d.used_bytes) / d.max_bytes));
+      storage.replaceChildren(
+        h("div.kv", h("span", "Penyimpanan R2 (batas free tier)"), h("b", bytes(d.used_bytes) + " / " + bytes(d.max_bytes) + " · " + pct + "%")),
+        h("div.progress", { style: "margin-top:6px", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Penyimpanan terpakai" }, h("span", { style: "width:" + pct + "%;background:" + (pct >= 90 ? "var(--red)" : pct >= 70 ? "var(--amber)" : "var(--green)") })),
+      );
       if (!d.media.length) {
         grid.replaceChildren(empty("image", "Belum ada file di sini."));
         return;

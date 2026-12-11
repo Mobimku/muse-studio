@@ -3,7 +3,10 @@
 import {
   ACCOUNT_RE,
   MEDIA_MAX_BYTES,
+  MEDIA_TOTAL_MAX_BYTES,
   RESERVED_NAMES,
+  mediaCapError,
+  mediaUsedBytes,
   STATUS_LABEL,
   accountKnown,
   advanceWorkflow,
@@ -829,7 +832,7 @@ async function listMedia(env: Env, url: URL) {
   )
     .bind(...binds)
     .all();
-  return { media: rows.results };
+  return { media: rows.results, used_bytes: await mediaUsedBytes(env.DB), max_bytes: MEDIA_TOTAL_MAX_BYTES };
 }
 
 async function uploadMedia(req: Request, env: Env, url: URL) {
@@ -840,6 +843,13 @@ async function uploadMedia(req: Request, env: Env, url: URL) {
   if (!Number.isFinite(size) || size <= 0) throw new HttpError(411, "Ukuran file tidak terbaca");
   if (size > MEDIA_MAX_BYTES) throw new HttpError(413, `File terlalu besar (maks ${Math.floor(MEDIA_MAX_BYTES / 1048576)} MB)`);
   if (!req.body) throw new HttpError(400, "File kosong");
+  if (await mediaCapError(env.DB, size)) {
+    const used = await mediaUsedBytes(env.DB);
+    throw new HttpError(
+      507,
+      `Penyimpanan penuh: ${(used / 1073741824).toFixed(2)} GB dari ${(MEDIA_TOTAL_MAX_BYTES / 1073741824).toFixed(0)} GB terpakai (batas agar tetap di free tier R2). Hapus file lama dulu.`,
+    );
+  }
   const type = (req.headers.get("Content-Type") || "application/octet-stream").split(";")[0].trim().slice(0, 100);
   const id = newMediaId();
   await env.MEDIA.put(id, req.body, { httpMetadata: { contentType: type } });
