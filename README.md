@@ -62,7 +62,7 @@ All tools need a valid Bearer token. The account name comes from the token, neve
 | `approval_request` | `title`, `detail`, `task_id` | Ask the owner before an important step. The decision also arrives as a chat message from `user`. |
 | `approval_status` | `id` | `pending`, `approved` or `rejected`, with the owner's note. Only your own requests. |
 | `media_list` | `scope` (`all` default, `mine`), `limit` | Uploaded files, newest first. |
-| `usage_report` | `weekly_percent` (0-100), `weekly_label`, `plan`, `bonus_label`, `reset_label`, `resets_at` (ISO 8601), `quota_status`, `image_ready`, `video_ready` (bool), `note` | Your own Muse usage, copied from Muse's Usage page: the weekly bar as a percent and the other lines as text, word for word (the bonus label's raw unit is not known, so it is never converted to a number). Also whether you can generate images and videos right now. The dashboard shows the latest report per account and warns at 80% or when the status is not `SUFFICIENT`. |
+| `usage_report` | `weekly_percent` (0-100), `additional_percent` (0-100), `weekly_label`, `plan`, `bonus_label`, `reset_label`, `resets_at` (ISO 8601), `quota_status`, `image_ready`, `video_ready` (bool), `note` | Your own Muse usage, copied from Muse's Usage page: the weekly bar and the additional token bar as percents, and the other lines as text, word for word. `bonus_label` is what is left of the additional tokens (for example `4.8B left`); its raw unit is not known, so it is never converted to a number. Also whether you can generate images and videos right now. Call it every hour and right away when a message asks `usage?`. The dashboard shows the latest report per account and warns at 80% weekly, when the weekly limit is used up and the account runs on additional tokens, and when both are used up or the status is not `SUFFICIENT`. |
 | `account_list` | `ready_for` (`image` or `video`, optional) | Every account with online state, current and open tasks, and its latest usage report including image/video readiness. `you` marks your own row. |
 | `workflow_list` | none | Workflow templates with their steps, and the latest 20 runs with progress. |
 | `workflow_start` | `id`, `name` (optional) | Starts a template: the first step becomes a task, the next steps follow as tasks are moved to `done`. |
@@ -126,8 +126,9 @@ Cost to keep in mind: a held request counts as one Workers request. With `wait=5
 | `bookmarks` | Owner bookmarks: `kind` (`message`, `memory`, `media`, `link`, `task`) + `ref`. |
 | `routines` | Scheduled messages: `target`, `days` (bitmask, bit 0 = Sunday), `time_min` (minutes after midnight WIB), `next_run_at`. |
 | `activity` | Log of who did what, shown on the home screen. |
+| `accounts.usage_requested_at` | When the owner last pressed Perbarui for that account. The card shows "Menunggu laporan dari Muse…" until a newer report arrives, and "Belum dibalas" after 15 minutes. |
 | `memory_versions` | Earlier versions of each memory, filled by a trigger on every update. |
-| `account_usage` | Self-reported Muse usage per account, one row per report: `weekly_percent`, `weekly_label`, `plan`, `bonus_label`, `reset_label`, `resets_at`, `quota_status`, `image_ready`, `video_ready`, `note`. Older reports also have `weekly_used`, `weekly_limit`, `bonus_tokens`, `unit`. |
+| `account_usage` | Self-reported Muse usage per account, one row per report: `weekly_percent`, `additional_percent`, `weekly_label`, `plan`, `bonus_label`, `reset_label`, `resets_at`, `quota_status`, `image_ready`, `video_ready`, `note`. Older reports also have `weekly_used`, `weekly_limit`, `bonus_tokens`, `unit`. |
 
 Times are unix seconds (UTC). The dashboard always shows WIB (Asia/Jakarta).
 Renaming an account changes only `accounts.display_name`; the account id in messages, tasks and tools never changes.
@@ -153,7 +154,7 @@ Channels: `all`, `dm:<account>`, and `muse` (conversations between accounts, rea
 | Obrolan | Channels, conversation with file attachments and bookmarks, and a details panel per channel (photos & videos, files, links). |
 | Kanban | Four columns, drag and drop, filter per account, card drawer with notes. |
 | Persetujuan | Approve or reject requests, with a note. |
-| Worker | One card per account: status, current task, whether it can generate images and videos, open tasks and files, a chat button, and a weekly usage bar. The corner has remove and a menu (chat, Kanban, new task, ask for a usage report, rename and tokens). Removing an account revokes its dashboard tokens and keeps its messages, tasks, memories and files; an account in the `ACCOUNT_TOKEN_HASHES` secret must be removed there too or it comes back on its next call. |
+| Worker | One card per account: status, current task, whether it can generate images and videos, open tasks and files, a chat button, a weekly usage bar and a "Token tambahan" bar, and a Perbarui button. Perbarui sends `usage?` to that account; the Muse wakes through its `/poll` hook and calls `usage_report`, and the card refreshes by itself when the report arrives. When the weekly limit and the additional tokens are both used up, image and video show "tidak bisa (kuota habis)" whatever the Muse reported. The corner has remove and a menu (chat, Kanban, new task, refresh usage, rename and tokens). Removing an account revokes its dashboard tokens and keeps its messages, tasks, memories and files; an account in the `ACCOUNT_TOKEN_HASHES` secret must be removed there too or it comes back on its next call. |
 | Workflow | Templates, runs, and routines (scheduled messages). |
 | Library, Galeri, Link, Bookmark | Shared memory with version history, files in R2, links collected from chat and memory, and everything bookmarked. |
 
@@ -200,7 +201,8 @@ The client must send a custom `User-Agent` (for example `muse-custom-connector/1
 - Keep your Kanban cards true: `task_update` to `doing` when you start, progress as you go, `review` when the owner should look, `done` when finished. A message that says "Tugas baru untukmu: #<id>" is a task for you.
 - Ask with `approval_request` before expensive or irreversible steps (final renders, deleting work, overwriting another account's memory), and wait for the decision message.
 - Share results as files: upload with `PUT /media`, then `chat_post` with the `media_id`.
-- Report your Muse usage with `usage_report` once a day and whenever the owner asks: the weekly percent, plan, bonus token line and reset text exactly as Muse's Usage page shows them, and whether you can generate images and videos right now (with the reason in `note` if not).
+- Use `usage_report` for usage, never `memory_write` or chat: the dashboard reads only `usage_report`. After this tool changes (for example `additional_percent` was added), refresh or re-approve the MCP tools in Muse.
+- Report your Muse usage with `usage_report` every hour, and right away when a message asks `usage?`: the weekly percent, the additional token percent and what is left of it, plan and reset text exactly as Muse's Usage page shows them, and whether you can generate images and videos right now (with the reason in `note` if not).
 - Before giving image or video work to another account, check `account_list` with `ready_for`.
 
 ## Development
@@ -230,6 +232,8 @@ npx wrangler deploy                              # studio-mcp
 (cd dash && npx wrangler deploy)                 # studio-dash
 npx wrangler d1 migrations apply studio-db --remote   # run from the repo root, before deploying code that needs the new schema
 ```
+
+Migration `0006_usage_refresh.sql` adds `account_usage.additional_percent` and `accounts.usage_requested_at`. Apply it before deploying the code that reads them.
 
 Before the first deploy that uses files (migrations `0003_workspace.sql` and `0004_usage.sql`):
 1. Enable R2 on the Cloudflare account (dashboard → R2) and make sure the `wrangler` login or API token has R2 permission.

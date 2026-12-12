@@ -136,13 +136,14 @@ async function unreadMap(env: Env): Promise<Record<string, number>> {
 async function accountsWithState(env: Env) {
   const rows = await env.DB.prepare(
     `SELECT a.account, a.display_name, a.color, a.created_at, COALESCE(s.last_seen, 0) AS last_seen,
+       a.usage_requested_at,
        (SELECT COUNT(*) FROM tasks t WHERE t.assignee = a.account AND t.status != 'done') AS open_tasks,
        (SELECT COUNT(*) FROM media md WHERE md.uploaded_by = a.account) AS media_count,
        (SELECT t.id || ' ' || t.title FROM tasks t WHERE t.assignee = a.account AND t.status = 'doing'
           ORDER BY t.updated_at DESC LIMIT 1) AS current_task,
        (SELECT m.body FROM messages m WHERE m.from_account = a.account ORDER BY m.id DESC LIMIT 1) AS last_message,
-       u.weekly_percent, u.weekly_used, u.weekly_limit, u.weekly_label, u.plan, u.bonus_label, u.bonus_tokens,
-       u.unit AS usage_unit, u.reset_label, u.resets_at, u.quota_status, u.image_ready, u.video_ready,
+       u.weekly_percent, u.weekly_used, u.weekly_limit, u.weekly_label, u.plan, u.additional_percent,
+       u.bonus_label, u.bonus_tokens, u.unit AS usage_unit, u.reset_label, u.resets_at, u.quota_status, u.image_ready, u.video_ready,
        u.note AS usage_note, u.reported_at AS usage_at
      FROM accounts a LEFT JOIN account_state s ON s.account = a.account
      LEFT JOIN account_usage u ON u.id = (SELECT MAX(id) FROM account_usage WHERE account = a.account)
@@ -320,7 +321,7 @@ async function listAccounts(env: Env) {
 async function usageHistory(env: Env, url: URL) {
   const account = url.searchParams.get("account") ?? "";
   const rows = await env.DB.prepare(
-    `SELECT weekly_percent, weekly_used, weekly_limit, weekly_label, plan, bonus_label, bonus_tokens, unit,
+    `SELECT weekly_percent, additional_percent, weekly_used, weekly_limit, weekly_label, plan, bonus_label, bonus_tokens, unit,
        reset_label, resets_at, quota_status, image_ready, video_ready, note, reported_at
      FROM account_usage WHERE account = ? ORDER BY id DESC LIMIT 30`,
   )
@@ -336,9 +337,12 @@ async function askUsage(env: Env, b: Body) {
     env.DB,
     ME,
     target,
-    "Tolong laporkan usage Muse-mu sekarang dengan tool usage_report: salin dari halaman Usage persen weekly usage, nama paket, baris bonus token, dan teks reset apa adanya. Sebutkan juga apakah kamu bisa generate gambar dan video sekarang (image_ready, video_ready), dan kalau tidak bisa, tulis alasannya di note.",
+    "usage? Cek halaman Usage-mu sekarang dan panggil usage_report: persen weekly usage (weekly_percent), persen token tambahan yang terpakai (additional_percent) dan sisanya (bonus_label), nama paket, dan teks reset apa adanya. Sebutkan juga apakah kamu bisa generate gambar dan video sekarang (image_ready, video_ready), dan kalau tidak bisa, tulis alasannya di note. Jangan pakai memory atau chat untuk laporan ini.",
   );
-  return { ok: true };
+  const t = now();
+  if (target === "all") await env.DB.prepare("UPDATE accounts SET usage_requested_at = ?").bind(t).run();
+  else await env.DB.prepare("UPDATE accounts SET usage_requested_at = ? WHERE account = ?").bind(t, target).run();
+  return { ok: true, requested_at: t };
 }
 
 async function issueToken(env: Env, account: string): Promise<string> {

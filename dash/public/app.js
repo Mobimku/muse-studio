@@ -293,17 +293,65 @@ function usagePct(u) {
   return null;
 }
 
+/** Additional (top-up) tokens used, in percent, or null when the Muse has not reported it. */
+function additionalPct(u) {
+  return u.additional_percent === null || u.additional_percent === undefined ? null : Math.round(u.additional_percent);
+}
+
+/** True when Muse names an exhausted status, or both the weekly limit and the additional tokens are used up. */
+function quotaExhausted(u) {
+  const status = u.quota_status || "";
+  if (status && status !== "SUFFICIENT" && /EXHAUST|DEPLET|EMPTY|LIMIT/.test(status)) return true;
+  const pct = usagePct(u);
+  const add = additionalPct(u);
+  return pct !== null && pct >= 100 && add !== null && add >= 100;
+}
+
 /** Same threshold as Muse Hub: warn from 80% used, or when Muse names a status other than SUFFICIENT. */
 function quotaWarning(u) {
   const pct = usagePct(u);
+  const add = additionalPct(u);
   const status = u.quota_status || "";
-  if ((status && status !== "SUFFICIENT" && /EXHAUST|DEPLET|EMPTY|LIMIT/.test(status)) || (pct !== null && pct >= 100)) return { cls: "rejected", text: "Kuota habis" };
+  if (quotaExhausted(u)) return { cls: "rejected", text: "Kuota habis" };
+  if (pct !== null && pct >= 100) {
+    if (add !== null) return { cls: "pending", text: "Limit mingguan habis, memakai token tambahan" };
+    return { cls: "rejected", text: "Limit mingguan habis" };
+  }
   if (status && status !== "SUFFICIENT") return { cls: "pending", text: "Status kuota: " + status };
-  if (pct !== null && pct >= 80) return { cls: "pending", text: "Kuota menipis" };
+  if (pct !== null && pct >= 80) return { cls: "pending", text: "Kuota mingguan menipis" };
   return null;
 }
 
-function readyTag(v) {
+const USAGE_WAIT_S = 15 * 60;
+
+/** "pending" while a Perbarui request waits for a newer report (up to 15 minutes), "late" after that, else null. */
+function usageRequestState(a) {
+  const req = Number(a.usage_requested_at || 0);
+  if (!req || Number(a.usage_at || 0) >= req) return null;
+  return Date.now() / 1000 - req < USAGE_WAIT_S ? "pending" : "late";
+}
+
+/** Refresh control for one account: the Perbarui button, or the waiting / not answered state. */
+function usageRefresh(a, after) {
+  const state = usageRequestState(a);
+  if (state === "pending") {
+    return h("span.tag.pending", { role: "status" }, "Menunggu laporan dari Muse…");
+  }
+  const b = h("button.link-btn", { type: "button", "aria-label": (state === "late" ? "Minta lagi usage " : "Perbarui usage ") + a.display_name }, state === "late" ? "Coba lagi" : "Perbarui");
+  b.onclick = async () => {
+    b.disabled = true;
+    b.textContent = "Mengirim…";
+    const sent = await askUsage(a.account);
+    if (sent && after) return after();
+    b.disabled = false;
+    b.textContent = state === "late" ? "Coba lagi" : "Perbarui";
+  };
+  if (state === "late") return h("span.row.wrap", { style: "gap:6px" }, h("span.tag.rejected", "Belum dibalas sejak " + ago(a.usage_requested_at)), b);
+  return b;
+}
+
+function readyTag(v, exhausted) {
+  if (exhausted) return h("span.tag.rejected", "Tidak bisa (kuota habis)");
   if (v === 1) return h("span.tag.ready", "Siap");
   if (v === 0) return h("span.tag.rejected", "Tidak siap");
   return h("span.tag", "Belum dilaporkan");
@@ -312,16 +360,19 @@ function readyTag(v) {
 /** Latest self-reported Muse usage for an account row (or a history row). */
 function usageBlock(u, compact) {
   const at = u.usage_at ?? u.reported_at;
+  const out = at ? quotaExhausted(u) : false;
   const gen = [
-    h("div.kv", h("span", "Generate gambar"), readyTag(at ? u.image_ready : null)),
-    h("div.kv", h("span", "Generate video"), readyTag(at ? u.video_ready : null)),
+    h("div.kv", h("span", "Generate gambar"), readyTag(at ? u.image_ready : null, out)),
+    h("div.kv", h("span", "Generate video"), readyTag(at ? u.video_ready : null, out)),
   ];
-  if (!at) return h("div.stack", { style: "gap:6px" }, gen, h("p.muted", { style: "font-size:12.5px" }, "Belum ada laporan usage. Tekan Minta laporan usage."));
+  if (!at) return h("div.stack", { style: "gap:6px" }, gen, h("p.muted", { style: "font-size:12.5px" }, "Belum ada laporan usage. Tekan Perbarui."));
   const pct = usagePct(u);
+  const add = additionalPct(u);
   const unit = u.usage_unit ?? u.unit ?? "";
   const warn = quotaWarning(u);
   const weekly = u.weekly_label || (pct !== null ? pct + "% terpakai" : u.weekly_used !== null && u.weekly_used !== undefined ? num(u.weekly_used) + " / " + num(u.weekly_limit) + (unit ? " " + unit : "") : "Belum dilaporkan");
-  const bonus = u.bonus_label || (u.bonus_tokens !== null && u.bonus_tokens !== undefined ? num(u.bonus_tokens) + (unit ? " " + unit : "") : "Belum dilaporkan");
+  const left = u.bonus_label || (u.bonus_tokens !== null && u.bonus_tokens !== undefined ? num(u.bonus_tokens) + (unit ? " " + unit : "") : "");
+  const extra = [add !== null ? add + "% terpakai" : "", left ? "sisa " + left : ""].filter(Boolean).join(" · ") || "Belum dilaporkan";
   const reset = u.reset_label || (u.resets_at ? "Reset " + fmtShort.format(new Date(u.resets_at * 1000)) + " WIB" : "");
   const stale = Date.now() / 1000 - at > 2 * 86400;
   const note = u.usage_note ?? u.note;
@@ -333,21 +384,25 @@ function usageBlock(u, compact) {
     pct !== null
       ? progressBar(pct, "Weekly usage terpakai")
       : null,
+    h("div.kv", h("span", "Token tambahan"), h("b", extra)),
+    add !== null ? progressBar(add, "Token tambahan terpakai") : null,
     warn ? h("div", h("span.tag." + warn.cls, warn.text)) : null,
     u.plan ? h("div.kv", h("span", "Paket"), h("b", u.plan)) : null,
-    h("div.kv", h("span", "Bonus token"), h("b", bonus)),
     reset ? h("p.muted", { style: "font-size:12.5px" }, reset) : null,
     note && (!compact || u.image_ready === 0 || u.video_ready === 0) ? h("p", { style: "font-size:12.5px" }, note) : null,
     h("p.muted", { style: "font-size:12px" }, "Dilaporkan " + ago(at), stale ? h("span.tag.pending", { style: "margin-left:6px" }, "Lebih dari 2 hari, mungkin sudah berubah") : null),
   );
 }
 
+/** Sends "usage?" to one account (or all). Returns true when the request was sent. */
 async function askUsage(account) {
   try {
     await api("/api/usage/ask", { json: { account: account || "all" } });
-    toast(account ? "Permintaan laporan dikirim ke " + displayName(account) : "Permintaan laporan dikirim ke semua akun");
+    toast(account ? "Permintaan usage dikirim ke " + displayName(account) : "Permintaan usage dikirim ke semua akun");
+    return true;
   } catch (e) {
     toast("Gagal mengirim. " + reason(e));
+    return false;
   }
 }
 
@@ -1067,7 +1122,7 @@ function chatView() {
             h("div.grow", h("p", { style: "font-weight:700;font-size:15px" }, displayName(acc)), h("p.muted.mono", "@" + acc), h("p.muted", { style: "font-size:12.5px" }, online(a) ? "online" : "aktif " + ago(a && a.last_seen))),
           ),
           a && a.current_task ? h("p.card", { style: "font-size:13px" }, h("span.muted", "Sedang mengerjakan "), "#" + a.current_task) : null,
-          a ? h("div.stack", { style: "gap:4px" }, h("div.kv", h("span", "Generate gambar"), readyTag(a.usage_at ? a.image_ready : null)), h("div.kv", h("span", "Generate video"), readyTag(a.usage_at ? a.video_ready : null))) : null,
+          a ? h("div.stack", { style: "gap:4px" }, h("div.kv", h("span", "Generate gambar"), readyTag(a.usage_at ? a.image_ready : null, a.usage_at && quotaExhausted(a))), h("div.kv", h("span", "Generate video"), readyTag(a.usage_at ? a.video_ready : null, a.usage_at && quotaExhausted(a)))) : null,
           h(
             "div.quick",
             quick("task", "Tugas baru untuk " + displayName(acc), () => openTask(null, null, { assignee: acc })),
@@ -1550,7 +1605,7 @@ function workersView() {
     h(
       "header.view-head",
       h("div.grow", h("h1", { id: "wk-h" }, "Worker"), h("p.sub", "Akun Muse, kesiapan generate gambar dan video, serta usage yang mereka laporkan sendiri.")),
-      btn("Minta laporan usage", () => askUsage(""), { icon: "activity" }),
+      btn("Perbarui semua usage", async () => (await askUsage("")) && load(), { icon: "activity" }),
       btn("Akun Muse", newAccount, { cls: "primary", icon: "plus" }),
     ),
     h("div.view-body", grid),
@@ -1591,7 +1646,8 @@ function workersView() {
     );
   }
 
-  function genTag(what, v) {
+  function genTag(what, v, exhausted) {
+    if (exhausted) return h("span.tag.rejected", what + " tidak bisa (kuota habis)");
     if (v === 1) return h("span.tag.ready", what + " siap");
     if (v === 0) return h("span.tag.rejected", what + " tidak siap");
     return h("span.tag", what + " belum dilaporkan");
@@ -1599,15 +1655,24 @@ function workersView() {
 
   function usageMini(a) {
     if (!a.usage_at) {
-      return h("div.row", h("p.muted.grow", { style: "font-size:12.5px" }, "Belum ada laporan usage."), h("button.link-btn", { type: "button", onclick: () => askUsage(a.account) }, "Minta laporan"));
+      return h("div.row.wrap", { style: "gap:6px" }, h("p.muted.grow", { style: "font-size:12.5px" }, "Belum ada laporan usage."), usageRefresh(a, load));
     }
     const pct = usagePct(a);
+    const add = additionalPct(a);
     const warn = quotaWarning(a);
-    const bits = [a.bonus_label ? "Bonus " + a.bonus_label : null, "dilaporkan " + ago(a.usage_at)].filter(Boolean).join(" · ");
+    const extra = [add !== null ? add + "% terpakai" : "", a.bonus_label ? "sisa " + a.bonus_label : ""].filter(Boolean).join(" · ");
     return [
       h("div.kv", h("span", "Weekly usage"), h("b", a.weekly_label || (pct !== null ? pct + "% terpakai" : "Belum dilaporkan"))),
       pct !== null ? progressBar(pct, "Weekly usage " + a.display_name) : null,
-      h("div.row.wrap", { style: "gap:6px" }, warn ? h("span.tag." + warn.cls, warn.text) : null, h("span.muted", { style: "font-size:12px" }, bits)),
+      extra ? h("div.kv", h("span", "Token tambahan"), h("b", extra)) : null,
+      add !== null ? progressBar(add, "Token tambahan " + a.display_name) : null,
+      h(
+        "div.row.wrap",
+        { style: "gap:6px" },
+        warn ? h("span.tag." + warn.cls, warn.text) : null,
+        h("span.muted.grow", { style: "font-size:12px" }, "dilaporkan " + ago(a.usage_at)),
+        usageRefresh(a, load),
+      ),
     ];
   }
 
@@ -1626,7 +1691,7 @@ function workersView() {
             { label: "Buka obrolan", icon: "chat", onclick: () => go("#/chat/dm:" + a.account) },
             { label: "Lihat tugas di Kanban", icon: "kanban", onclick: () => go("#/kanban/" + a.account) },
             { label: "Tugas baru", icon: "plus", onclick: () => openTask(null, load, { assignee: a.account }) },
-            { label: "Minta laporan usage", icon: "activity", onclick: () => askUsage(a.account) },
+            { label: "Perbarui usage", icon: "activity", onclick: async () => (await askUsage(a.account)) && load() },
             { label: "Ubah nama, warna, dan token", icon: "edit", onclick: () => go("#/workers/" + a.account) },
             { label: "Hapus akun", icon: "trash", danger: true, onclick: () => removeAccount(a) },
           ]),
@@ -1641,7 +1706,7 @@ function workersView() {
           h("span.pill" + (on ? ".on" : ""), h("span.dot" + (on ? ".on" : "")), on ? "Online" : "Aktif " + ago(a.last_seen)),
         ),
         h("p.acard-sub.clip", "@" + a.account + " · " + (a.current_task ? "mengerjakan #" + a.current_task : "tidak sedang mengerjakan tugas")),
-        h("div.acard-gen", genTag("Gambar", a.usage_at ? a.image_ready : null), genTag("Video", a.usage_at ? a.video_ready : null)),
+        h("div.acard-gen", genTag("Gambar", a.usage_at ? a.image_ready : null, a.usage_at && quotaExhausted(a)), genTag("Video", a.usage_at ? a.video_ready : null, a.usage_at && quotaExhausted(a))),
         h(
           "div.acard-foot",
           h("span.acard-stat", { title: "Tugas terbuka" }, icon("kanban"), h("b", String(a.open_tasks)), h("span.sr", " tugas terbuka")),
@@ -1715,6 +1780,28 @@ function workersView() {
     const result = h("div");
     const revokeOld = h("input", { type: "checkbox" });
     const usageHist = h("div");
+    const usageCtl = h("span");
+    const usageBox = h("div");
+    let usageTimer = 0;
+    // The drawer stops the page refresh, so it rechecks this account itself while a request waits.
+    function renderUsage(acc) {
+      usageCtl.replaceChildren(usageRefresh(acc, reloadUsage));
+      usageBox.replaceChildren(usageBlock(acc, false));
+      clearTimeout(usageTimer);
+      if (usageRequestState(acc) === "pending") usageTimer = setTimeout(reloadUsage, POLL_MS);
+    }
+    async function reloadUsage() {
+      if (!usageBox.isConnected) return;
+      try {
+        const fresh = await api("/api/accounts");
+        data = fresh;
+        const acc = fresh.accounts.find((x) => x.account === account);
+        if (acc && usageBox.isConnected) renderUsage(acc);
+      } catch (e) {
+        usageTimer = setTimeout(reloadUsage, POLL_MS);
+      }
+    }
+    renderUsage(a);
     api("/api/usage?account=" + encodeURIComponent(account))
       .then((d) => {
         const rows = d.usage.slice(1);
@@ -1732,8 +1819,9 @@ function workersView() {
                   h(
                     "span.grow",
                     [
-                      usagePct(u) !== null ? usagePct(u) + "% terpakai" : null,
-                      u.bonus_label ? "bonus " + u.bonus_label : u.bonus_tokens !== null ? "bonus " + num(u.bonus_tokens) + " " + (u.unit || "") : null,
+                      usagePct(u) !== null ? "weekly " + usagePct(u) + "%" : null,
+                      additionalPct(u) !== null ? "tambahan " + additionalPct(u) + "%" : null,
+                      u.bonus_label ? "sisa " + u.bonus_label : u.bonus_tokens !== null ? "sisa " + num(u.bonus_tokens) + " " + (u.unit || "") : null,
                       u.image_ready === null ? null : "gambar " + (u.image_ready ? "siap" : "tidak siap"),
                       u.video_ready === null ? null : "video " + (u.video_ready ? "siap" : "tidak siap"),
                     ]
@@ -1793,8 +1881,8 @@ function workersView() {
       body: [
         h("p.muted.mono", "@" + account + " · " + (online(a) ? "online" : "aktif " + ago(a.last_seen))),
         h("div.row.wrap", btn("Obrolan", () => go("#/chat/dm:" + account), { cls: "sm", icon: "chat" }), btn("Kanban", () => go("#/kanban/" + account), { cls: "sm", icon: "kanban" }), btn("Tugas baru", () => openTask(null, load, { assignee: account }), { cls: "sm", icon: "plus" })),
-        h("h3.section-title", "Usage Muse", h("button.link-btn", { type: "button", onclick: () => askUsage(account) }, "Minta laporan")),
-        usageBlock(a, false),
+        h("h3.section-title", "Usage Muse", usageCtl),
+        usageBox,
         usageHist,
         h("h3.section-title", "Profil"),
         field("Nama tampilan", display, "Id akun @" + account + " tetap, jadi riwayat obrolan dan tugas tidak berubah."),

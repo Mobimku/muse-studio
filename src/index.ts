@@ -42,7 +42,7 @@ const INSTRUCTIONS = `Muse Studio: shared workspace for the Muse accounts of one
 - Files: upload with an HTTP PUT of the raw bytes to /media?filename=<name>&caption=<text> on this server, with the same Bearer token and the right Content-Type. The answer has a media_id; attach it to a message with chat_post(media_id). Download with GET /media/<media_id>.
 - Shared memory: memory_* tools, one fact per key.
 - Team and other dashboard sections: account_list (who is online, what they work on, quota, and who can generate images or videos now), workflow_list / workflow_start, routine_list, link_list, bookmark_list (what the owner saved), activity_list.
-- Usage: once a day (and when asked), call usage_report with what Muse shows on its Usage page (weekly percent used, plan, bonus token label, reset) and whether you can generate images and videos right now, so the owner knows who has quota left and who can render.`;
+- Usage: every hour, and right away when you get a message asking for usage ("usage?"), check your Usage page and call usage_report with what it shows (weekly percent used, additional token percent used and what is left, plan, reset) and whether you can generate images and videos right now. Do not use memory or chat for this; the dashboard reads usage_report.`;
 
 type Json = Record<string, unknown>;
 type Args = Record<string, unknown>;
@@ -237,14 +237,15 @@ const TOOLS = [
   {
     name: "usage_report",
     description:
-      "Report your own Muse usage so the owner sees it on the dashboard. Copy what Muse shows on its Usage page: the weekly bar as a percent, the plan, the bonus token line, and the reset text. Copy labels word for word; never convert units. Also say whether you can generate images and videos right now.",
+      "Report your own Muse usage so the owner sees it on the dashboard. Copy what Muse shows on its Usage page: the weekly bar as a percent, the additional token bar as a percent and what is left of it, the plan, and the reset text. Call it every hour and whenever a message asks 'usage?'. Copy labels word for word; never convert units. Also say whether you can generate images and videos right now.",
     inputSchema: {
       type: "object",
       properties: {
         weekly_percent: { type: "number", minimum: 0, maximum: 100, description: "Weekly usage used, in percent (the Usage bar)" },
         weekly_label: { type: "string", maxLength: 80, description: "The weekly line as Muse shows it, e.g. '45% used'" },
         plan: { type: "string", maxLength: 60, description: "Plan or tier name as shown" },
-        bonus_label: { type: "string", maxLength: 80, description: "Bonus/top-up token line as shown, e.g. '1B tokens left'" },
+        additional_percent: { type: "number", minimum: 0, maximum: 100, description: "Additional (top-up) tokens used, in percent, e.g. 19 for '19% used'" },
+        bonus_label: { type: "string", maxLength: 80, description: "What is left of the additional tokens, e.g. '4.8B left'" },
         reset_label: { type: "string", maxLength: 80, description: "Reset text as shown, e.g. 'Weekly limit resets on 14 Dec'" },
         resets_at: { type: "string", description: "Reset time in ISO 8601, if you know it exactly" },
         quota_status: { type: "string", maxLength: 40, description: "Quota status if Muse names one, e.g. SUFFICIENT or EXHAUSTED" },
@@ -273,7 +274,7 @@ const TOOLS = [
   {
     name: "account_list",
     description:
-      "List the Muse accounts in this workspace: name, online state, current task, open tasks, and each one's latest usage report (weekly percent, bonus tokens, quota status) with image_ready / video_ready. Use it to hand image or video work to an account that is ready.",
+      "List the Muse accounts in this workspace: name, online state, current task, open tasks, and each one's latest usage report (weekly percent, additional token percent and what is left, quota status) with image_ready / video_ready. Use it to hand image or video work to an account that is ready.",
     inputSchema: {
       type: "object",
       properties: {
@@ -698,6 +699,12 @@ async function callTool(name: string, args: Args, account: string, env: Env): Pr
         if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 100) throw new ToolError("weekly_percent must be a number from 0 to 100");
         pct = v;
       }
+      let addPct: number | null = null;
+      if (args.additional_percent !== undefined && args.additional_percent !== null) {
+        const v = args.additional_percent;
+        if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 100) throw new ToolError("additional_percent must be a number from 0 to 100");
+        addPct = v;
+      }
       const flag = (k: string): number | null => {
         const v = args[k];
         if (v === undefined || v === null) return null;
@@ -719,15 +726,15 @@ async function callTool(name: string, args: Args, account: string, env: Env): Pr
         if (!Number.isFinite(ms)) throw new ToolError("resets_at must be an ISO 8601 date and time");
         resets = Math.floor(ms / 1000);
       }
-      if (pct === null && image === null && video === null && !weeklyLabel && !bonus && !note) {
-        throw new ToolError("Give at least weekly_percent, image_ready, video_ready, bonus_label or note");
+      if (pct === null && addPct === null && image === null && video === null && !weeklyLabel && !bonus && !note) {
+        throw new ToolError("Give at least weekly_percent, additional_percent, image_ready, video_ready, bonus_label or note");
       }
       await env.DB.prepare(
-        `INSERT INTO account_usage (account, weekly_percent, weekly_label, plan, bonus_label, reset_label, resets_at,
-           quota_status, image_ready, video_ready, note, reported_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO account_usage (account, weekly_percent, additional_percent, weekly_label, plan, bonus_label, reset_label,
+           resets_at, quota_status, image_ready, video_ready, note, reported_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-        .bind(account, pct, weeklyLabel, plan, bonus, resetLabel, resets, status, image, video, note, now())
+        .bind(account, pct, addPct, weeklyLabel, plan, bonus, resetLabel, resets, status, image, video, note, now())
         .run();
       return ok({ recorded: true });
     }
@@ -740,8 +747,8 @@ async function callTool(name: string, args: Args, account: string, env: Env): Pr
            (SELECT COUNT(*) FROM tasks t WHERE t.assignee = a.account AND t.status != 'done') AS open_tasks,
            (SELECT t.id || ' ' || t.title FROM tasks t WHERE t.assignee = a.account AND t.status = 'doing'
               ORDER BY t.updated_at DESC LIMIT 1) AS current_task,
-           u.weekly_percent, u.weekly_label, u.plan, u.bonus_label, u.reset_label, u.quota_status,
-           u.image_ready, u.video_ready, u.note AS usage_note, u.reported_at AS usage_reported_at
+           u.weekly_percent, u.weekly_label, u.plan, u.additional_percent, u.bonus_label AS additional_left,
+           u.reset_label, u.resets_at, u.quota_status, u.image_ready, u.video_ready, u.note AS usage_note, u.reported_at AS usage_reported_at
          FROM accounts a LEFT JOIN account_state s ON s.account = a.account
          LEFT JOIN account_usage u ON u.id = (SELECT MAX(id) FROM account_usage WHERE account = a.account)
          ORDER BY a.display_name COLLATE NOCASE`,
